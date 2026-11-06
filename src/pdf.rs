@@ -637,3 +637,127 @@ mod reorder_tests {
         assert_eq!(texts(&m), ["B0", "B1", "B2", "A0", "A1"]);
     }
 }
+
+#[cfg(test)]
+mod demo {
+    use super::*;
+
+    struct Doc<'a> {
+        page: PdfPage<'a>,
+    }
+
+    /// Beispieldokumente für die Store-Screenshots: SPEEDY_DEMO=<Ordner> cargo test --lib make_demo -- --ignored
+    #[test]
+    #[ignore]
+    fn make_demo() {
+        init().unwrap();
+        let out = PathBuf::from(std::env::var("SPEEDY_DEMO").unwrap());
+        for lang in ["de", "en"] {
+            let de = lang == "de";
+            let mut doc = pdfium().create_new_pdf().unwrap();
+            let reg = doc.fonts_mut().helvetica();
+            let bold = doc.fonts_mut().helvetica_bold();
+            let red = PdfColor::new(198, 40, 40, 255);
+            let grey = PdfColor::new(110, 116, 125, 255);
+            let ink = PdfColor::new(30, 32, 36, 255);
+            let pages: Vec<(&str, Vec<(&str, &str)>)> = vec![
+                (
+                    if de { "Offerte Nr. 2026-117" } else { "Quote No. 2026-117" },
+                    if de {
+                        vec![
+                            ("Gartenbau Muster AG", "Seestrasse 12, 8800 Thalwil"),
+                            ("Position", "Betrag CHF"),
+                            ("Rasen neu anlegen, 240 m²", "3'960.00"),
+                            ("Hecke schneiden und entsorgen", "1'150.00"),
+                            ("Sitzplatz mit Natursteinplatten", "6'480.00"),
+                            ("Bewässerung (automatisch)", "2'240.00"),
+                            ("Pflanzen gemäss Plan", "1'870.00"),
+                        ]
+                    } else {
+                        vec![
+                            ("Sample Gardens Ltd.", "12 Lake Road, Thalwil"),
+                            ("Item", "Amount CHF"),
+                            ("New lawn, 240 m²", "3,960.00"),
+                            ("Trim hedge and dispose", "1,150.00"),
+                            ("Patio with natural stone", "6,480.00"),
+                            ("Automatic irrigation", "2,240.00"),
+                            ("Plants as per plan", "1,870.00"),
+                        ]
+                    },
+                ),
+                (if de { "Projektplan" } else { "Project plan" }, vec![]),
+                (if de { "Allgemeine Bedingungen" } else { "General terms" }, vec![]),
+                (if de { "Pflanzenliste" } else { "Plant list" }, vec![]),
+            ];
+            let body_de = "Die Arbeiten werden fachgerecht und termingerecht ausgeführt. Änderungen am Umfang werden vorgängig besprochen und schriftlich bestätigt.";
+            let body_en = "All work is carried out professionally and on schedule. Any changes to the scope are discussed in advance and confirmed in writing.";
+            for (pi, (title, rows)) in pages.iter().enumerate() {
+                let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4()).unwrap();
+                let mut d = Doc { page };
+                let mut text = |d: &mut Doc, x: f32, y: f32, s: &str, f: PdfFontToken, size: f32, c: PdfColor| {
+                    let mut o = d.page.objects_mut().create_text_object(PdfPoints::new(x), PdfPoints::new(y), s, f, PdfPoints::new(size)).unwrap();
+                    o.set_fill_color(c).unwrap();
+                };
+                // Kopf
+                d.page.objects_mut().create_path_object_rect(PdfRect::new_from_values(800.0, 56.0, 806.0, 539.0), None, None, Some(red)).unwrap();
+                text(&mut d, 56.0, 770.0, title, bold, 24.0, ink);
+                text(&mut d, 56.0, 748.0, if de { "Thalwil, 6. November 2026" } else { "Thalwil, 6 November 2026" }, reg, 11.0, grey);
+                let mut y = 700.0;
+                if pi == 0 {
+                    text(&mut d, 56.0, y, rows[0].0, bold, 12.0, ink);
+                    text(&mut d, 56.0, y - 16.0, rows[0].1, reg, 11.0, ink);
+                    y -= 60.0;
+                    text(&mut d, 56.0, y, if de { "Sehr geehrte Damen und Herren" } else { "Dear Sir or Madam" }, reg, 11.0, ink);
+                    y -= 22.0;
+                    for line in (if de {
+                        ["Vielen Dank für Ihre Anfrage. Gerne unterbreiten wir Ihnen folgende", "Offerte für die Neugestaltung Ihres Gartens. Die Preise verstehen sich", "inklusive Material und Arbeit, zuzüglich Mehrwertsteuer."]
+                    } else {
+                        ["Thank you for your enquiry. We are pleased to submit the following", "quote for the redesign of your garden. Prices include material and", "labour, plus VAT."]
+                    }) {
+                        text(&mut d, 56.0, y, line, reg, 11.0, ink);
+                        y -= 16.0;
+                    }
+                    y -= 20.0;
+                    text(&mut d, 56.0, y, rows[1].0, bold, 11.0, grey);
+                    text(&mut d, 440.0, y, rows[1].1, bold, 11.0, grey);
+                    y -= 8.0;
+                    d.page.objects_mut().create_path_object_line(PdfPoints::new(56.0), PdfPoints::new(y), PdfPoints::new(539.0), PdfPoints::new(y), grey, PdfPoints::new(0.8)).unwrap();
+                    y -= 20.0;
+                    for (a, b) in &rows[2..] {
+                        text(&mut d, 56.0, y, a, reg, 11.0, ink);
+                        text(&mut d, 450.0, y, b, reg, 11.0, ink);
+                        y -= 22.0;
+                    }
+                    d.page.objects_mut().create_path_object_line(PdfPoints::new(56.0), PdfPoints::new(y + 10.0), PdfPoints::new(539.0), PdfPoints::new(y + 10.0), grey, PdfPoints::new(0.8)).unwrap();
+                    text(&mut d, 56.0, y - 8.0, if de { "Total" } else { "Total" }, bold, 12.0, ink);
+                    text(&mut d, 440.0, y - 8.0, if de { "15'700.00" } else { "15,700.00" }, bold, 12.0, ink);
+                    y -= 60.0;
+                    for line in (if de {
+                        ["Die Offerte ist 30 Tage gültig. Bei Auftragserteilung bitten wir um", "eine Anzahlung von 30 %. Wir freuen uns auf Ihren Auftrag.", "", "Freundliche Grüsse", "Gartenbau Muster AG"]
+                    } else {
+                        ["This quote is valid for 30 days. Upon order we kindly ask for a", "deposit of 30 %. We look forward to working with you.", "", "Kind regards", "Sample Gardens Ltd."]
+                    }) {
+                        text(&mut d, 56.0, y, line, reg, 11.0, ink);
+                        y -= 16.0;
+                    }
+                } else {
+                    for k in 0..22 {
+                        let s = if de { body_de } else { body_en };
+                        let part = if k % 2 == 0 { &s[..s.len().min(78)] } else { &s[s.len().min(78)..] };
+                        let line = part.trim();
+                        if k % 6 == 0 {
+                            text(&mut d, 56.0, y, &format!("{}.{} {}", pi + 1, k / 6 + 1, if de { "Abschnitt" } else { "Section" }), bold, 12.0, ink);
+                            y -= 20.0;
+                        }
+                        text(&mut d, 56.0, y, line, reg, 11.0, ink);
+                        y -= 16.0;
+                    }
+                }
+                page = d.page;
+                drop(page);
+            }
+            let name = if de { "Offerte-Garten.pdf" } else { "Garden-Quote.pdf" };
+            std::fs::write(out.join(name), doc.save_to_bytes().unwrap()).unwrap();
+        }
+    }
+}

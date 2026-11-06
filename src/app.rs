@@ -289,6 +289,8 @@ pub struct SpeedyApp {
     toolbar_need: f32,
     /// … und nur mit Symbolen
     toolbar_need_icons: f32,
+    /// Einstellungen beim nächsten Frame sofort speichern
+    save_settings_now: bool,
 }
 
 impl SpeedyApp {
@@ -361,6 +363,7 @@ impl SpeedyApp {
             active: 0,
             toolbar_need: 0.0,
             toolbar_need_icons: 0.0,
+            save_settings_now: false,
         };
         if let Some(p) = app.pending_open.take() {
             app.open_path(&p);
@@ -2311,6 +2314,10 @@ impl SpeedyApp {
                 .desired_rows(1)
                 .background_color(Color32::TRANSPARENT),
         );
+        // Textfeld sichtbar halten (z. B. wenn die Bildschirmtastatur den unteren Bereich verdeckt)
+        if !ui.clip_rect().contains_rect(rect.expand(8.0)) {
+            ui.scroll_to_rect(rect.expand(24.0), Some(Align::Center));
+        }
         if self.edit_focus_pending {
             r.request_focus();
             self.edit_focus_pending = false;

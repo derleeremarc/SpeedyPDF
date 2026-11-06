@@ -98,5 +98,19 @@ fn main() {
     let store = root.join("android/store");
     std::fs::create_dir_all(&store).unwrap();
     render(&tree(&play_svg), 512).save_png(store.join("playstore-icon-512.png")).unwrap();
+    // Feature-Grafik 1024×500 (Deutsch/Englisch)
+    let tpl = std::fs::read_to_string(store.join("feature-template.svg")).expect("feature-template.svg");
+    for (lang, l1, l2) in [
+        ("de", "PDFs ansehen, markieren, beschriften –", "sortieren und zusammenfügen."),
+        ("en", "View, highlight and annotate PDFs –", "sort pages and merge files."),
+    ] {
+        let svg = tpl.replace("{LINE1}", l1).replace("{LINE2}", l2);
+        let t = tree(&svg);
+        let mut pm = resvg::tiny_skia::Pixmap::new(1024, 500).unwrap();
+        resvg::render(&t, resvg::tiny_skia::Transform::identity(), &mut pm.as_mut());
+        let icon = render(&full, 236);
+        pm.draw_pixmap(70, 132, icon.as_ref(), &resvg::tiny_skia::PixmapPaint::default(), resvg::tiny_skia::Transform::identity(), None);
+        pm.save_png(store.join(format!("feature-graphic-{lang}.png"))).unwrap();
+    }
     println!("Icons geschrieben.");
 }

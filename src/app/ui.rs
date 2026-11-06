@@ -190,7 +190,7 @@ impl eframe::App for SpeedyApp {
         eframe::set_value(storage, "settings", &self.s);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         #[cfg(target_os = "android")]
         {
@@ -247,6 +247,14 @@ impl eframe::App for SpeedyApp {
         });
 
         self.dialogs(&ctx);
+        // Wichtige Einstellungen (z. B. Sprache) sofort sichern – Android kann die App jederzeit beenden
+        if self.save_settings_now {
+            self.save_settings_now = false;
+            if let Some(st) = frame.storage_mut() {
+                eframe::set_value(st, "settings", &self.s);
+                st.flush();
+            }
+        }
         if self.doc.is_some() && self.view == View::Read {
             self.shortcuts(&ctx);
         } else {
@@ -671,7 +679,10 @@ impl SpeedyApp {
                                             ui.add(egui::Label::new(RichText::new(name).color(fg).size(13.0)).truncate().selectable(false));
                                         });
                                         if *dirty {
-                                            ui.label(RichText::new("●").size(9.0).color(if active { Color32::from_rgb(255, 150, 150) } else { RED }));
+                                            // als Kreis gezeichnet – nicht jede Schrift enthält „●“
+                                            let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                            let col = if active { Color32::from_rgb(255, 150, 150) } else { RED };
+                                            ui.painter().circle_filled(r.center(), 3.5, col);
                                         }
                                         let x = Button::new(il_c(IC_CLOSE, "", fg)).frame(false).min_size(vec2(22.0, 22.0));
                                         if ui.add(x).on_hover_text(t("Tab schließen (Strg+W)", "Close tab (Ctrl+W)")).clicked() {
@@ -992,7 +1003,7 @@ impl SpeedyApp {
         ui.menu_button(il(IC_LANG, t("Sprache", "Language")), |ui| {
             let cur = self.s.lang;
             let mut pick = None;
-            if ui.radio(cur.is_none(), t("Wie Windows", "Same as Windows")).clicked() {
+            if ui.radio(cur.is_none(), if platform::TOUCH { t("Wie Android", "Same as Android") } else { t("Wie Windows", "Same as Windows") }).clicked() {
                 pick = Some(None);
             }
             if ui.radio(cur == Some(Lang::De), "Deutsch").clicked() {
@@ -1005,6 +1016,7 @@ impl SpeedyApp {
                 self.s.lang = l;
                 i18n::set(l.unwrap_or_else(i18n::system));
                 self.title.clear();
+                self.save_settings_now = true;
                 ui.close();
             }
         });
@@ -1449,7 +1461,8 @@ impl SpeedyApp {
             }
         }
         let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
-        let thumb_w = 150.0;
+        // Schmale Bildschirme (Handy): Vorschaubilder so verkleinern, dass zwei Spalten passen
+        let thumb_w = ((ui.available_width() - 40.0) / 2.0 - 36.0).clamp(90.0, 150.0);
         let max_aspect = self
             .doc
             .as_ref()
