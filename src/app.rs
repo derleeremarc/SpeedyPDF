@@ -1,0 +1,2435 @@
+//! Anwendungslogik von SpeedyPDF (Oberfläche der Leisten/Dialoge in `app/ui.rs`).
+
+mod ui;
+
+use crate::export::{self, Format};
+use crate::i18n::{self, t, Lang};
+use crate::items::{ImageData, Item, Kind, HIGHLIGHT_COLORS, INK_COLORS};
+use crate::pdf::{self, Document, LoadError, Out, PageChar};
+use crate::platform::{self, Event as PlatformEvent, Picked, Purpose};
+use crate::print;
+use egui::{
+    pos2, vec2, Align, Align2, Color32, ColorImage, CornerRadius, CursorIcon, Event, FontFamily, FontId, Id, Key,
+    Layout, Modifiers, PointerButton, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+    TextureHandle, TextureOptions, Ui, Vec2,
+};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+const GAP: f32 = 16.0;
+const MAX_UNDO: usize = 40;
+const MIN_ZOOM: f32 = 0.1;
+const MAX_ZOOM: f32 = 6.0;
+const ITEM_MARKER: &str = "[SpeedyPDF-Element]";
+const SEL_COLOR: Color32 = Color32::from_rgba_premultiplied(30, 90, 200, 80);
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+fn new_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tool {
+    Select,
+    Highlight,
+    Text,
+    Pen,
+    Whiteout,
+}
+
+impl Tool {
+    fn hint(self) -> &'static str {
+        match self {
+            Tool::Select => t(
+                "Text auswählen und kopieren. Elemente anklicken und ziehen, an der Ecke vergrößern, Doppelklick bearbeitet Text.",
+                "Select and copy text. Click and drag elements, resize at the corner, double-click to edit text.",
+            ),
+            Tool::Highlight => t(
+                "Über Text ziehen, um ihn zu markieren – oder auf freier Fläche einen Bereich aufziehen.",
+                "Drag across text to highlight it – or drag on an empty area to highlight a region.",
+            ),
+            Tool::Text => t("Auf die Seite klicken und lostippen.", "Click on the page and start typing."),
+            Tool::Pen => t("Mit gedrückter Maustaste zeichnen.", "Hold the mouse button to draw."),
+            Tool::Whiteout => t("Rechteck aufziehen, um Inhalte weiß abzudecken.", "Drag a rectangle to cover content with white."),
+        }
+    }
+}
+
+struct PageTex {
+    tex: TextureHandle,
+    width_px: i32,
+}
+
+struct Snapshot {
+    bytes: Arc<Vec<u8>>,
+    items: Vec<Item>,
+}
+
+#[derive(Clone, Copy)]
+struct TextSel {
+    page: usize,
+    a: usize,
+    b: usize,
+}
+
+impl TextSel {
+    fn range(&self) -> (usize, usize) {
+        (self.a.min(self.b), self.a.max(self.b))
+    }
+}
+
+enum Drag {
+    None,
+    /// Touch: Ein-Finger-Wischen scrollt die Seiten
+    Scroll,
+    TextSel { page: usize, anchor: usize },
+    Move { id: u64, last: Pos2 },
+    Resize { id: u64, start: Item, start_bounds: Rect, start_pos: Pos2 },
+    Ink { page: usize, points: Vec<Pos2> },
+    Rect { page: usize, start: Pos2, cur: Pos2, highlight: bool },
+}
+
+#[derive(Default)]
+struct Search {
+    open: bool,
+    focus: bool,
+    query: String,
+    done_query: String,
+    results: Vec<(usize, usize, usize)>,
+    current: usize,
+}
+
+struct ExportDlg {
+    fmt: Format,
+    dpi: u32,
+    mode: u8, // 0 = alle, 1 = aktuelle, 2 = Bereich
+    from: usize,
+    to: usize,
+}
+
+enum Job {
+    Export(export::Job),
+    Print(print::Job),
+}
+
+struct PasswordPrompt {
+    path: Option<PathBuf>,
+    name: Option<String>,
+    bytes: Arc<Vec<u8>>,
+    input: String,
+    wrong: bool,
+}
+
+enum Clip {
+    Item(Item),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Settings {
+    recent: Vec<String>,
+    hide_sidebar: bool,
+    hl_color: usize,
+    ink_color: usize,
+    ink_width: f32,
+    text_color: usize,
+    text_size: f32,
+    text_bold: bool,
+    /// None = Systemsprache
+    lang: Option<Lang>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            recent: Vec::new(),
+            hide_sidebar: false,
+            hl_color: 0,
+            ink_color: 1,
+            ink_width: 2.0,
+            text_color: 0,
+            text_size: 14.0,
+            text_bold: false,
+            lang: None,
+        }
+    }
+}
+
+enum PageOp {
+    Rotate(Vec<usize>, bool),
+    Delete(Vec<usize>),
+    /// neue Reihenfolge: order[k] = alter Index
+    Reorder(Vec<usize>),
+    /// PDF-Auswahl öffnen, danach `InsertPdfBytes`
+    InsertPdf(usize),
+    InsertPdfBytes(usize, Vec<u8>),
+    InsertBlank(usize),
+}
+
+/// Reihenfolge, wenn die Seiten `moving` vor die (alte) Position `before` verschoben werden.
+fn move_order(n: usize, moving: &[usize], before: usize) -> Vec<usize> {
+    let mut mv: Vec<usize> = moving.iter().copied().filter(|&i| i < n).collect();
+    mv.sort_unstable();
+    mv.dedup();
+    let rest: Vec<usize> = (0..n).filter(|i| !mv.contains(i)).collect();
+    let pos = rest.iter().filter(|&&i| i < before).count();
+    let mut order = rest[..pos].to_vec();
+    order.extend_from_slice(&mv);
+    order.extend_from_slice(&rest[pos..]);
+    order
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum View {
+    #[default]
+    Read,
+    Organize,
+}
+
+struct MergeDlg {
+    files: Vec<MergeEntry>,
+    sel: Option<usize>,
+}
+
+struct MergeEntry {
+    file: Picked,
+    include: bool,
+    /// stammt aus einem offenen Tab
+    from_tab: bool,
+}
+
+/// Zustand eines nicht aktiven Tabs. Der aktive Tab lebt direkt in `SpeedyApp`.
+#[derive(Default)]
+struct TabState {
+    doc: Option<Document>,
+    items: Vec<Item>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    dirty: bool,
+    zoom: f32,
+    fit_width: bool,
+    scroll_offset: Vec2,
+    current_page: usize,
+    view: View,
+    page_sel: std::collections::BTreeSet<usize>,
+    selection: Option<TextSel>,
+    selected_item: Option<u64>,
+}
+
+pub struct SpeedyApp {
+    doc: Option<Document>,
+    items: Vec<Item>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    dirty: bool,
+    allow_close: bool,
+
+    tool: Tool,
+    s: Settings,
+
+    zoom: f32,
+    fit_width: bool,
+    fit_pending: bool,
+    last_zoom_change: Instant,
+    scroll_offset: Vec2,
+    viewport: Rect,
+    pending_offset: Option<Vec2>,
+    current_page: usize,
+    page_input: String,
+
+    textures: HashMap<usize, PageTex>,
+    thumbs: HashMap<usize, TextureHandle>,
+    chars: HashMap<usize, Arc<Vec<PageChar>>>,
+    image_tex: HashMap<u64, TextureHandle>,
+
+    selection: Option<TextSel>,
+    selected_item: Option<u64>,
+    editing: Option<u64>,
+    edit_focus_pending: bool,
+    drag: Drag,
+    ctx_page_point: Option<(usize, Pos2)>,
+
+    search: Search,
+    export_dlg: Option<ExportDlg>,
+    job: Option<Job>,
+    password: Option<PasswordPrompt>,
+    clip: Option<Clip>,
+    about: bool,
+
+    em_factor: f32,
+    has_arial: bool,
+    status: String,
+    error: Option<String>,
+    title: String,
+    is_default: bool,
+    pending_open: Option<PathBuf>,
+    logo: Option<TextureHandle>,
+
+    view: View,
+    /// ausgewählte Seiten in der Seitenübersicht
+    page_sel: std::collections::BTreeSet<usize>,
+    /// Seite(n), die gerade per Drag & Drop verschoben werden
+    page_drag: Option<Vec<usize>>,
+    grid_thumbs: HashMap<usize, TextureHandle>,
+    merge: Option<MergeDlg>,
+    /// Android: Aktion, die nach „Änderungen verwerfen?“ ausgeführt wird
+    #[allow(dead_code)]
+    discard_prompt: Option<Box<dyn FnOnce(&mut SpeedyApp)>>,
+    /// Android: Bildschirmtastatur ist eingeblendet
+    #[allow(dead_code)]
+    keyboard_shown: bool,
+
+    /// Tabs: `None` = der aktive Tab (sein Zustand liegt direkt in `self`)
+    tabs: Vec<Option<TabState>>,
+    active: usize,
+    /// Breite, die die linke Werkzeugleiste mit Beschriftungen braucht (gemessen)
+    toolbar_need: f32,
+    /// … und nur mit Symbolen
+    toolbar_need_icons: f32,
+}
+
+impl SpeedyApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>) -> Self {
+        let ctx = &cc.egui_ctx;
+        platform::set_context(ctx);
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let has_arial = setup_fonts(ctx);
+        ui::setup_style(ctx);
+        let s: Settings = cc.storage.and_then(|st| eframe::get_value(st, "settings")).unwrap_or_default();
+        i18n::set(s.lang.unwrap_or_else(i18n::system));
+
+        // wird im ersten Frame berechnet (Schriften sind erst dann verfügbar)
+        let em_factor = 0.0;
+
+        let mut app = SpeedyApp {
+            doc: None,
+            items: Vec::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            dirty: false,
+            allow_close: false,
+            tool: Tool::Select,
+            s,
+            zoom: 1.0,
+            fit_width: true,
+            fit_pending: false,
+            last_zoom_change: Instant::now(),
+            scroll_offset: Vec2::ZERO,
+            viewport: Rect::NOTHING,
+            pending_offset: None,
+            current_page: 0,
+            page_input: "1".into(),
+            textures: HashMap::new(),
+            thumbs: HashMap::new(),
+            chars: HashMap::new(),
+            image_tex: HashMap::new(),
+            selection: None,
+            selected_item: None,
+            editing: None,
+            edit_focus_pending: false,
+            drag: Drag::None,
+            ctx_page_point: None,
+            search: Search::default(),
+            export_dlg: None,
+            job: None,
+            password: None,
+            clip: None,
+            about: false,
+            em_factor,
+            has_arial,
+            status: String::new(),
+            error: None,
+            title: String::new(),
+            is_default: platform::is_default(),
+            pending_open: file,
+            logo: image::load_from_memory(include_bytes!("../assets/speedypdf-256.png")).ok().map(|i| {
+                let i = i.to_rgba8();
+                let ci = ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
+                ctx.load_texture("logo", ci, TextureOptions::LINEAR)
+            }),
+            view: View::Read,
+            page_sel: Default::default(),
+            page_drag: None,
+            grid_thumbs: HashMap::new(),
+            merge: None,
+            discard_prompt: None,
+            keyboard_shown: false,
+            tabs: vec![None],
+            active: 0,
+            toolbar_need: 0.0,
+            toolbar_need_icons: 0.0,
+        };
+        if let Some(p) = app.pending_open.take() {
+            app.open_path(&p);
+        }
+        app
+    }
+
+    // -----------------------------------------------------------------------
+    // Dateien
+
+    /// Datei über ihren Pfad öffnen (Kommandozeile, zuletzt geöffnet, Drag & Drop).
+    fn open_path(&mut self, path: &Path) {
+        platform::open_path(path, Purpose::Open);
+    }
+
+    /// Ausgewählte Datei öffnen – bei ungespeicherten Änderungen wird vorher gefragt.
+    fn open_picked(&mut self, f: Picked) {
+        // Bereits offen? Dann zu diesem Tab wechseln.
+        if let Some(loc) = &f.location {
+            if let Some(i) = self.tab_with_location(loc) {
+                self.switch_tab(i);
+                return;
+            }
+        }
+        self.open_bytes(Arc::new(f.bytes), None, f.location.map(PathBuf::from), Some(f.name));
+    }
+
+    // -----------------------------------------------------------------------
+    // Tabs
+
+    fn stash(&mut self) -> TabState {
+        self.finish_editing();
+        self.drag = Drag::None;
+        self.page_drag = None;
+        let t = TabState {
+            doc: self.doc.take(),
+            items: std::mem::take(&mut self.items),
+            undo: std::mem::take(&mut self.undo),
+            redo: std::mem::take(&mut self.redo),
+            dirty: self.dirty,
+            zoom: self.zoom,
+            fit_width: self.fit_width,
+            scroll_offset: self.scroll_offset,
+            current_page: self.current_page,
+            view: self.view,
+            page_sel: std::mem::take(&mut self.page_sel),
+            selection: self.selection.take(),
+            selected_item: self.selected_item.take(),
+        };
+        self.dirty = false;
+        self.textures.clear();
+        self.thumbs.clear();
+        self.grid_thumbs.clear();
+        self.chars.clear();
+        self.search.results.clear();
+        self.search.done_query.clear();
+        t
+    }
+
+    fn unstash(&mut self, t: TabState) {
+        self.doc = t.doc;
+        self.items = t.items;
+        self.undo = t.undo;
+        self.redo = t.redo;
+        self.dirty = t.dirty;
+        self.zoom = if t.zoom > 0.0 { t.zoom } else { 1.0 };
+        self.fit_width = t.fit_width;
+        // „Seitenbreite“-Tabs an die aktuelle Fenstergröße anpassen
+        self.fit_pending = t.fit_width;
+        self.scroll_offset = t.scroll_offset;
+        self.pending_offset = Some(t.scroll_offset);
+        self.current_page = t.current_page;
+        self.page_input = (t.current_page + 1).to_string();
+        self.view = t.view;
+        self.page_sel = t.page_sel;
+        self.selection = t.selection;
+        self.selected_item = t.selected_item;
+        self.editing = None;
+        self.last_zoom_change = Instant::now();
+    }
+
+    fn switch_tab(&mut self, i: usize) {
+        if i == self.active || i >= self.tabs.len() {
+            return;
+        }
+        let cur = self.stash();
+        self.tabs[self.active] = Some(cur);
+        let t = self.tabs[i].take().unwrap_or_default();
+        self.unstash(t);
+        self.active = i;
+    }
+
+    /// Neuen, leeren Tab anlegen und aktivieren (außer der aktuelle ist noch leer).
+    fn new_tab(&mut self) {
+        if self.doc.is_none() {
+            return;
+        }
+        let cur = self.stash();
+        self.tabs[self.active] = Some(cur);
+        self.tabs.push(None);
+        self.active = self.tabs.len() - 1;
+        self.unstash(TabState { zoom: 1.0, fit_width: true, ..Default::default() });
+    }
+
+    /// Tab schließen (bei ungespeicherten Änderungen mit Rückfrage).
+    fn close_tab(&mut self, i: usize) {
+        self.switch_tab(i);
+        self.guarded(|app| {
+            app.dirty = false;
+            if app.tabs.len() <= 1 {
+                app.doc = None;
+                app.reset_doc_state();
+                return;
+            }
+            app.stash();
+            app.tabs.remove(app.active);
+            let next = app.active.min(app.tabs.len() - 1);
+            let t = app.tabs[next].take().unwrap_or_default();
+            app.active = next;
+            app.unstash(t);
+        });
+    }
+
+    /// (Name, geändert) für jeden Tab.
+    fn tab_infos(&self) -> Vec<(String, bool)> {
+        let untitled = || t("Unbenannt", "Untitled").to_string();
+        (0..self.tabs.len())
+            .map(|i| {
+                if i == self.active {
+                    (self.doc.as_ref().and_then(|d| d.name.clone()).unwrap_or_else(untitled), self.dirty)
+                } else {
+                    let tb = self.tabs[i].as_ref();
+                    (tb.and_then(|t| t.doc.as_ref()).and_then(|d| d.name.clone()).unwrap_or_else(untitled), tb.is_some_and(|t| t.dirty))
+                }
+            })
+            .collect()
+    }
+
+    fn tab_with_location(&self, loc: &str) -> Option<usize> {
+        (0..self.tabs.len()).find(|&i| {
+            let d = if i == self.active { self.doc.as_ref() } else { self.tabs[i].as_ref().and_then(|t| t.doc.as_ref()) };
+            d.and_then(|d| d.path.as_ref()).is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(loc))
+        })
+    }
+
+    /// Alle offenen Tabs als PDF (inkl. Bearbeitungen) – für das Zusammenfügen.
+    fn tab_pdfs(&self) -> Vec<Picked> {
+        let mut out = Vec::new();
+        for i in 0..self.tabs.len() {
+            let (doc, items) = if i == self.active {
+                (self.doc.as_ref(), self.items.as_slice())
+            } else {
+                match self.tabs[i].as_ref() {
+                    Some(t) => (t.doc.as_ref(), t.items.as_slice()),
+                    None => (None, &[][..]),
+                }
+            };
+            let Some(doc) = doc else { continue };
+            if let Ok(bytes) = self.output_bytes_for(doc, items) {
+                out.push(Picked {
+                    name: doc.name.clone().unwrap_or_else(|| t("Unbenannt", "Untitled").into()),
+                    location: doc.path.as_ref().map(|p| p.display().to_string()),
+                    bytes,
+                });
+            }
+        }
+        out
+    }
+
+    fn open_bytes(&mut self, bytes: Arc<Vec<u8>>, password: Option<String>, path: Option<PathBuf>, name: Option<String>) {
+        match Document::open(bytes.clone(), password.clone(), path.clone()) {
+            Ok(mut d) => {
+                self.new_tab();
+                if name.is_some() {
+                    d.name = name;
+                }
+                if let Some(p) = &path {
+                    self.add_recent(p);
+                }
+                self.doc = Some(d);
+                self.reset_doc_state();
+                self.password = None;
+                self.status = t("Dokument geöffnet", "Document opened").into();
+            }
+            Err(LoadError::NeedsPassword) => {
+                self.password = Some(PasswordPrompt { path, name, bytes, input: String::new(), wrong: password.is_some() });
+            }
+            Err(LoadError::Other(e)) => {
+                let n = name.or_else(|| path.map(|p| p.display().to_string())).unwrap_or_default();
+                self.error = Some(format!("{n}\n{}\n({e})", t("ist keine gültige PDF-Datei oder beschädigt.", "is not a valid PDF file or is damaged.")));
+            }
+        }
+    }
+
+    fn reset_doc_state(&mut self) {
+        self.items.clear();
+        self.undo.clear();
+        self.redo.clear();
+        self.dirty = false;
+        self.clear_caches();
+        self.selected_item = None;
+        self.editing = None;
+        self.drag = Drag::None;
+        self.current_page = 0;
+        self.page_input = "1".into();
+        self.fit_width = true;
+        self.fit_pending = true;
+        self.pending_offset = Some(Vec2::ZERO);
+        self.search.results.clear();
+        self.search.done_query.clear();
+        self.view = View::Read;
+    }
+
+    fn clear_caches(&mut self) {
+        self.textures.clear();
+        self.thumbs.clear();
+        self.grid_thumbs.clear();
+        self.page_sel.clear();
+        self.chars.clear();
+        self.selection = None;
+        self.search.done_query.clear();
+        self.search.results.clear();
+    }
+
+    fn add_recent(&mut self, p: &Path) {
+        let s = p.display().to_string();
+        if s.starts_with("content:") {
+            return;
+        }
+        self.s.recent.retain(|r| !r.eq_ignore_ascii_case(&s));
+        self.s.recent.insert(0, s);
+        self.s.recent.truncate(10);
+    }
+
+    /// Ordner des aktuellen Dokuments (für Dialoge).
+    fn doc_dir(&self) -> Option<PathBuf> {
+        let p = self.doc.as_ref()?.path.as_ref()?;
+        if p.to_string_lossy().starts_with("content:") {
+            return None;
+        }
+        p.parent().map(|d| d.to_path_buf())
+    }
+
+    fn dialog_open(&mut self) {
+        let dir = self.doc_dir();
+        platform::pick(Purpose::Open, true, dir.as_deref());
+    }
+
+    /// Führt `f` aus – bei ungespeicherten Änderungen erst nach Rückfrage.
+    fn guarded(&mut self, f: impl FnOnce(&mut SpeedyApp) + 'static) {
+        if !self.dirty || self.doc.is_none() {
+            f(self);
+            return;
+        }
+        #[cfg(not(target_os = "android"))]
+        if self.confirm_discard() {
+            f(self);
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.discard_prompt = Some(Box::new(f));
+        }
+    }
+
+    /// Fragt bei ungespeicherten Änderungen nach (Windows, synchron). `true` = fortfahren.
+    #[cfg(not(target_os = "android"))]
+    fn confirm_discard(&mut self) -> bool {
+        if !self.dirty || self.doc.is_none() {
+            return true;
+        }
+        match platform::ask_save_changes() {
+            Some(true) => self.save(false),
+            Some(false) => true,
+            None => false,
+        }
+    }
+
+    fn file_stem(&self) -> String {
+        self.doc
+            .as_ref()
+            .and_then(|d| d.name.as_ref())
+            .map(|n| n.strip_suffix(".pdf").or_else(|| n.strip_suffix(".PDF")).unwrap_or(n).to_string())
+            .unwrap_or_else(|| t("Dokument", "Document").into())
+    }
+
+    /// Speichert; `as_new` erzwingt „Speichern unter“. `true`, wenn sofort gespeichert wurde.
+    fn save(&mut self, as_new: bool) -> bool {
+        let Some(doc) = &self.doc else { return false };
+        let location = doc.path.as_ref().map(|p| p.display().to_string());
+        let name = doc.name.clone().unwrap_or_default();
+        let bytes = match self.output_bytes() {
+            Ok(b) => b,
+            Err(e) => {
+                self.error = Some(format!("{}\n{e}", t("Speichern fehlgeschlagen:", "Saving failed:")));
+                return false;
+            }
+        };
+        match (location, as_new) {
+            (Some(loc), false) => match platform::write(&loc, &bytes) {
+                Ok(()) => {
+                    self.mark_saved(loc, name);
+                    true
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                    false
+                }
+            },
+            _ => {
+                let dir = self.doc_dir();
+                match platform::save_as(&format!("{}.pdf", self.file_stem()), dir.as_deref(), bytes) {
+                    Some((loc, name)) => {
+                        self.mark_saved(loc, name);
+                        true
+                    }
+                    None => false,
+                }
+            }
+        }
+    }
+
+    fn mark_saved(&mut self, location: String, name: String) {
+        let path = PathBuf::from(&location);
+        if let Some(d) = &mut self.doc {
+            d.path = Some(path.clone());
+            if !name.is_empty() {
+                d.name = Some(name.clone());
+            }
+        }
+        self.add_recent(&path);
+        self.dirty = false;
+        self.status = format!("{} {}", t("Gespeichert:", "Saved:"), if name.is_empty() { location } else { name });
+    }
+
+    /// Ereignisse der Plattform (Dateiauswahl, Speichern, Meldungen) verarbeiten.
+    fn handle_platform_events(&mut self) {
+        for ev in platform::poll() {
+            match ev {
+                PlatformEvent::Picked { purpose, files } => match purpose {
+                    Purpose::Open => {
+                        // jede Datei in einem eigenen Tab
+                        for f in files {
+                            self.open_picked(f);
+                        }
+                    }
+                    Purpose::MergeAdd => {
+                        let entries = files.into_iter().map(|file| MergeEntry { file, include: true, from_tab: false });
+                        if let Some(m) = &mut self.merge {
+                            m.files.extend(entries);
+                        } else {
+                            self.merge = Some(MergeDlg { files: entries.collect(), sel: None });
+                        }
+                    }
+                    Purpose::InsertPdf(at) => {
+                        if let Some(f) = files.into_iter().next() {
+                            self.page_op(PageOp::InsertPdfBytes(at, f.bytes));
+                        }
+                    }
+                    Purpose::InsertImage => {
+                        for f in files {
+                            match image::load_from_memory(&f.bytes) {
+                                Ok(img) => {
+                                    let target = self.paste_target(None);
+                                    self.add_image(img.to_rgba8(), target);
+                                }
+                                Err(e) => self.error = Some(format!("{}\n{e}", t("Das Bild konnte nicht geladen werden:", "The image could not be loaded:"))),
+                            }
+                        }
+                    }
+                },
+                PlatformEvent::Saved { location, name } => self.mark_saved(location, name),
+                PlatformEvent::Message(m) => self.error = Some(m),
+                PlatformEvent::Focus => CTX.with(|c| {
+                    if let Some(ctx) = c.borrow().as_ref() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                }),
+            }
+        }
+    }
+
+    /// Erzeugt die PDF mit allen Elementen.
+    fn output_bytes(&self) -> Result<Vec<u8>, String> {
+        let doc = self.doc.as_ref().ok_or(t("Kein Dokument", "No document"))?;
+        self.output_bytes_for(doc, &self.items)
+    }
+
+    /// PDF eines beliebigen Tabs (Dokument + Elemente) erzeugen.
+    fn output_bytes_for(&self, doc: &Document, items: &[Item]) -> Result<Vec<u8>, String> {
+        let outs = self.build_outs(items);
+        pdf::build_output(&doc.bytes, doc.password.as_deref(), &outs)
+    }
+
+    fn text_family(&self, bold: bool) -> FontFamily {
+        if self.has_arial {
+            FontFamily::Name(if bold { "arialbd".into() } else { "arial".into() })
+        } else {
+            FontFamily::Proportional
+        }
+    }
+
+    fn build_outs(&self, items: &[Item]) -> Vec<Out> {
+        let mut outs = Vec::new();
+        for it in items {
+            let page = it.page;
+            match &it.kind {
+                Kind::Highlight { rects, color } => {
+                    for r in rects {
+                        outs.push(Out::Poly {
+                            page,
+                            pts: vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()],
+                            fill: *color,
+                            multiply: true,
+                        });
+                    }
+                }
+                Kind::Whiteout { rect } => outs.push(Out::Poly {
+                    page,
+                    pts: vec![rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()],
+                    fill: Color32::WHITE,
+                    multiply: false,
+                }),
+                Kind::Ink { points, color, width } => {
+                    outs.push(Out::Ink { page, pts: points.clone(), color: *color, width: *width })
+                }
+                Kind::Image { rect, img } => outs.push(Out::Image { page, rect: *rect, img: img.clone() }),
+                Kind::Text { pos, text, size, color, bold } => {
+                    let galley = self.layout_text(text, *size, *color, *bold);
+                    // Wortweise schreiben: so entstehen keine Leerzeichen-Glyphen, und
+                    // die Positionen entsprechen exakt der Anzeige.
+                    for row in &galley.rows {
+                        let glyphs = &row.row.glyphs;
+                        let mut i = 0;
+                        while i < glyphs.len() {
+                            if glyphs[i].chr.is_whitespace() {
+                                i += 1;
+                                continue;
+                            }
+                            let start = i;
+                            while i < glyphs.len() && !glyphs[i].chr.is_whitespace() {
+                                i += 1;
+                            }
+                            let word: String = glyphs[start..i].iter().map(|g| g.chr).collect();
+                            let baseline = *pos + row.pos.to_vec2() + glyphs[start].pos.to_vec2();
+                            outs.push(Out::TextLine {
+                                page,
+                                text: word,
+                                baseline,
+                                size: *size * self.em_factor,
+                                color: *color,
+                                bold: *bold,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        outs
+    }
+
+    fn layout_text(&self, text: &str, size: f32, color: Color32, bold: bool) -> Arc<egui::Galley> {
+        let fam = self.text_family(bold);
+        let t = if text.is_empty() { " ".to_string() } else { text.to_string() };
+        self.ctx_fonts(|f| f.layout_no_wrap(t, FontId::new(size, fam), color))
+    }
+
+    fn ctx_fonts<R>(&self, f: impl FnOnce(&mut egui::epaint::text::FontsView<'_>) -> R) -> R {
+        CTX.with(|c| c.borrow().as_ref().expect("ctx").fonts_mut(f))
+    }
+
+    // -----------------------------------------------------------------------
+    // Undo
+
+    fn push_undo(&mut self) {
+        if let Some(d) = &self.doc {
+            self.undo.push(Snapshot { bytes: d.bytes.clone(), items: self.items.clone() });
+            if self.undo.len() > MAX_UNDO {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+            self.dirty = true;
+        }
+    }
+
+    fn restore(&mut self, from_undo: bool) {
+        let Some(d) = &mut self.doc else { return };
+        let snap = if from_undo { self.undo.pop() } else { self.redo.pop() };
+        let Some(snap) = snap else { return };
+        let cur = Snapshot { bytes: d.bytes.clone(), items: std::mem::take(&mut self.items) };
+        if from_undo {
+            self.redo.push(cur);
+        } else {
+            self.undo.push(cur);
+        }
+        if !Arc::ptr_eq(&snap.bytes, &d.bytes) {
+            if let Err(e) = d.set_bytes(snap.bytes) {
+                self.error = Some(e);
+            }
+            self.clear_caches();
+        }
+        self.items = snap.items;
+        self.selected_item = None;
+        self.editing = None;
+        self.dirty = true;
+    }
+
+    // -----------------------------------------------------------------------
+    // Seiten
+
+    fn page_op(&mut self, op: PageOp) {
+        let Some(doc) = &mut self.doc else { return };
+        let snap = Snapshot { bytes: doc.bytes.clone(), items: self.items.clone() };
+        let res: Result<(), String> = match op {
+            PageOp::Rotate(pages, cw) => {
+                let old = doc.pages.clone();
+                doc.rotate_pages(&pages, cw).map(|_| {
+                    for &i in &pages {
+                        let (o, n) = (old[i], doc.pages[i]);
+                        for it in self.items.iter_mut().filter(|it| it.page == i) {
+                            it.map_points(|p| n.to_disp.apply(o.to_pdf.apply(p)));
+                        }
+                    }
+                })
+            }
+            PageOp::Delete(mut pages) => {
+                pages.sort_unstable();
+                pages.dedup();
+                if pages.len() >= doc.page_count() {
+                    Err(t("Die letzte Seite kann nicht gelöscht werden.", "The last page cannot be deleted.").to_string())
+                } else {
+                    let mut r = Ok(());
+                    for &i in pages.iter().rev() {
+                        r = doc.delete_page(i);
+                        if r.is_err() {
+                            break;
+                        }
+                        self.items.retain(|it| it.page != i);
+                        for it in &mut self.items {
+                            if it.page > i {
+                                it.page -= 1;
+                            }
+                        }
+                    }
+                    r
+                }
+            }
+            PageOp::Reorder(order) => doc.reorder(&order).map(|_| {
+                for it in &mut self.items {
+                    if let Some(k) = order.iter().position(|&o| o == it.page) {
+                        it.page = k;
+                    }
+                }
+            }),
+            PageOp::InsertPdf(at) => {
+                platform::pick(Purpose::InsertPdf(at), false, None);
+                return;
+            }
+            PageOp::InsertPdfBytes(at, other) => doc.insert_pdf(&other, at).map(|n| {
+                for it in &mut self.items {
+                    if it.page >= at {
+                        it.page += n;
+                    }
+                }
+            }),
+            PageOp::InsertBlank(at) => doc.insert_blank(at).map(|_| {
+                for it in &mut self.items {
+                    if it.page >= at {
+                        it.page += 1;
+                    }
+                }
+            }),
+        };
+        match res {
+            Ok(()) => {
+                self.undo.push(snap);
+                self.redo.clear();
+                self.dirty = true;
+                self.clear_caches();
+                self.selected_item = None;
+                self.editing = None;
+                let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(1);
+                self.current_page = self.current_page.min(n.saturating_sub(1));
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Hilfen
+
+    fn page_chars(&mut self, i: usize) -> Arc<Vec<PageChar>> {
+        if let Some(c) = self.chars.get(&i) {
+            return c.clone();
+        }
+        let c = match &self.doc {
+            Some(d) if i < d.page_count() => Arc::new(pdf::page_chars(&d.doc, i, &d.pages[i])),
+            _ => Arc::new(Vec::new()),
+        };
+        self.chars.insert(i, c.clone());
+        c
+    }
+
+    fn selected_text(&mut self) -> Option<String> {
+        let sel = self.selection?;
+        let chars = self.page_chars(sel.page);
+        let (a, b) = sel.range();
+        if chars.is_empty() || a >= chars.len() {
+            return None;
+        }
+        let s: String = chars[a..=b.min(chars.len() - 1)].iter().map(|c| c.text.as_str()).collect();
+        let s = s.replace("\r\n", "\n").replace('\r', "\n").replace(['\u{2}', '\u{fffe}'], "").replace('\u{a0}', " ");
+        Some(s)
+    }
+
+    /// Rechtecke der Auswahl, zu Zeilen zusammengefasst.
+    fn runs(chars: &[PageChar], a: usize, b: usize) -> Vec<Rect> {
+        let mut runs: Vec<Rect> = Vec::new();
+        for c in chars.iter().take(b + 1).skip(a) {
+            if !c.rect.is_positive() {
+                continue;
+            }
+            if let Some(last) = runs.last_mut() {
+                let overlap = (last.max.y.min(c.rect.max.y) - last.min.y.max(c.rect.min.y)).max(0.0);
+                let same_line = overlap > 0.5 * c.rect.height().min(last.height());
+                if same_line && c.rect.min.x >= last.min.x - 2.0 && c.rect.min.x - last.max.x < c.rect.height() * 1.5 {
+                    *last = last.union(c.rect);
+                    continue;
+                }
+            }
+            runs.push(c.rect);
+        }
+        runs
+    }
+
+    fn char_at(chars: &[PageChar], p: Pos2, max_dist: f32) -> Option<usize> {
+        let mut best = None;
+        let mut best_d = f32::INFINITY;
+        for (i, c) in chars.iter().enumerate() {
+            if !c.rect.is_positive() {
+                continue;
+            }
+            if c.rect.expand(0.5).contains(p) {
+                return Some(i);
+            }
+            let dx = (c.rect.min.x - p.x).max(p.x - c.rect.max.x).max(0.0);
+            let dy = (c.rect.min.y - p.y).max(p.y - c.rect.max.y).max(0.0);
+            let d = dx + dy * 4.0;
+            if d < best_d {
+                best_d = d;
+                best = Some(i);
+            }
+        }
+        if best_d <= max_dist {
+            best
+        } else {
+            None
+        }
+    }
+
+    fn text_size_of(&self, it: &Item) -> Option<Vec2> {
+        if let Kind::Text { text, size, color, bold, .. } = &it.kind {
+            Some(self.layout_text(text, *size, *color, *bold).size())
+        } else {
+            None
+        }
+    }
+
+    fn item_bounds(&self, it: &Item) -> Rect {
+        it.bounds(self.text_size_of(it))
+    }
+
+    fn item_at(&self, page: usize, p: Pos2) -> Option<u64> {
+        let tol = 4.0 / self.zoom;
+        for it in self.items.iter().rev().filter(|it| it.page == page) {
+            let hit = match &it.kind {
+                Kind::Highlight { rects, .. } => rects.iter().any(|r| r.expand(tol).contains(p)),
+                Kind::Ink { points, width, .. } => {
+                    let lim = width / 2.0 + tol;
+                    points.windows(2).any(|w| dist_to_segment(p, w[0], w[1]) <= lim)
+                        || points.first().is_some_and(|q| q.distance(p) <= lim)
+                }
+                _ => self.item_bounds(it).expand(tol).contains(p),
+            };
+            if hit {
+                return Some(it.id);
+            }
+        }
+        None
+    }
+
+    fn item_mut(&mut self, id: u64) -> Option<&mut Item> {
+        self.items.iter_mut().find(|it| it.id == id)
+    }
+
+    fn item(&self, id: u64) -> Option<&Item> {
+        self.items.iter().find(|it| it.id == id)
+    }
+
+    fn delete_item(&mut self, id: u64) {
+        self.push_undo();
+        self.items.retain(|it| it.id != id);
+        if self.selected_item == Some(id) {
+            self.selected_item = None;
+        }
+        if self.editing == Some(id) {
+            self.editing = None;
+        }
+    }
+
+    fn finish_editing(&mut self) {
+        if let Some(id) = self.editing.take() {
+            if let Some(Item { kind: Kind::Text { text, .. }, .. }) = self.item(id) {
+                if text.trim().is_empty() {
+                    self.items.retain(|it| it.id != id);
+                    self.selected_item = None;
+                }
+            }
+        }
+    }
+
+    fn color_hl(&self) -> Color32 {
+        HIGHLIGHT_COLORS[self.s.hl_color.min(HIGHLIGHT_COLORS.len() - 1)].1
+    }
+    fn color_ink(&self) -> Color32 {
+        INK_COLORS[self.s.ink_color.min(INK_COLORS.len() - 1)].1
+    }
+    fn color_text(&self) -> Color32 {
+        INK_COLORS[self.s.text_color.min(INK_COLORS.len() - 1)].1
+    }
+
+    /// Ziel für eingefügte Elemente: Mausposition auf einer Seite oder Mitte der aktuellen Seite.
+    fn paste_target(&self, hover: Option<(usize, Pos2)>) -> (usize, Pos2) {
+        if let Some(h) = hover {
+            return h;
+        }
+        let p = self.current_page;
+        let size = self.doc.as_ref().and_then(|d| d.pages.get(p)).map(|i| i.size).unwrap_or(vec2(595.0, 842.0));
+        (p, pos2(size.x / 2.0, size.y / 3.0))
+    }
+
+    fn add_image(&mut self, rgba: image::RgbaImage, target: (usize, Pos2)) {
+        let Some(doc) = &self.doc else { return };
+        let (page, p) = target;
+        let psize = doc.pages.get(page).map(|i| i.size).unwrap_or(vec2(595.0, 842.0));
+        let (w, h) = (rgba.width() as f32 * 0.75, rgba.height() as f32 * 0.75);
+        let s = (psize.x * 0.6 / w).min(psize.y * 0.6 / h).min(1.0);
+        let size = vec2(w * s, h * s);
+        let mut rect = Rect::from_center_size(p, size);
+        rect = rect.translate(vec2((-rect.min.x).max(0.0), (-rect.min.y).max(0.0)));
+        let img = Arc::new(ImageData { id: new_id(), rgba });
+        self.push_undo();
+        let id = new_id();
+        self.items.push(Item { id, page, kind: Kind::Image { rect, img } });
+        self.selected_item = Some(id);
+        self.tool = Tool::Select;
+    }
+
+    fn insert_image_dialog(&mut self) {
+        if self.doc.is_none() {
+            return;
+        }
+        platform::pick(Purpose::InsertImage, false, None);
+    }
+
+    fn insert_image_file(&mut self, p: &Path, target: Option<(usize, Pos2)>) {
+        match image::open(p) {
+            Ok(img) => {
+                let t = target.unwrap_or_else(|| self.paste_target(None));
+                self.add_image(img.to_rgba8(), t)
+            }
+            Err(e) => self.error = Some(format!("{}\n{e}", t("Das Bild konnte nicht geladen werden:", "The image could not be loaded:"))),
+        }
+    }
+
+    fn add_text_item(&mut self, page: usize, pos: Pos2, text: String, edit: bool) -> u64 {
+        self.push_undo();
+        let id = new_id();
+        self.items.push(Item {
+            id,
+            page,
+            kind: Kind::Text { pos, text, size: self.s.text_size, color: self.color_text(), bold: self.s.text_bold },
+        });
+        self.selected_item = Some(id);
+        if edit {
+            self.editing = Some(id);
+            self.edit_focus_pending = true;
+        }
+        id
+    }
+
+    fn copy_item(&mut self, ctx: &egui::Context, id: u64) {
+        let Some(it) = self.item(id).cloned() else { return };
+        match &it.kind {
+            Kind::Text { text, .. } => platform::copy_text(ctx, text.clone()),
+            Kind::Image { img, .. } => {
+                let ci = ColorImage::from_rgba_unmultiplied(
+                    [img.rgba.width() as usize, img.rgba.height() as usize],
+                    img.rgba.as_raw(),
+                );
+                platform::copy_image(ctx, ci);
+            }
+            _ => platform::copy_text(ctx, ITEM_MARKER.to_string()),
+        }
+        self.clip = Some(Clip::Item(it));
+        self.status = t("Element kopiert", "Element copied").into();
+    }
+
+    fn paste_item(&mut self, mut it: Item, target: Option<(usize, Pos2)>) {
+        let b = self.item_bounds(&it);
+        it.id = new_id();
+        match target {
+            Some((page, p)) => {
+                it.page = page;
+                it.translate(p - b.center());
+            }
+            None => {
+                it.page = self.current_page;
+                it.translate(vec2(14.0, 14.0));
+            }
+        }
+        self.push_undo();
+        self.selected_item = Some(it.id);
+        // Nächstes Einfügen leicht versetzt
+        if let Some(Clip::Item(c)) = &mut self.clip {
+            if target.is_none() {
+                c.translate(vec2(14.0, 14.0));
+            }
+        }
+        self.items.push(it);
+        self.tool = Tool::Select;
+    }
+
+    fn handle_paste_text(&mut self, text: String, hover: Option<(usize, Pos2)>) {
+        if self.doc.is_none() {
+            return;
+        }
+        if let Some(Clip::Item(it)) = &self.clip {
+            let matches = match &it.kind {
+                Kind::Text { text: t, .. } => t.replace("\r\n", "\n") == text,
+                Kind::Image { .. } => false,
+                _ => text == ITEM_MARKER,
+            };
+            if matches {
+                let it = it.clone();
+                self.paste_item(it, hover);
+                return;
+            }
+        }
+        if text == ITEM_MARKER {
+            return;
+        }
+        let (page, p) = self.paste_target(hover);
+        self.add_text_item(page, p, text, false);
+        self.tool = Tool::Select;
+    }
+
+    fn handle_paste_image(&mut self, img: &ColorImage, hover: Option<(usize, Pos2)>) {
+        if self.doc.is_none() {
+            return;
+        }
+        if let Some(Clip::Item(it)) = &self.clip {
+            if let Kind::Image { img: d, .. } = &it.kind {
+                if d.rgba.width() as usize == img.size[0] && d.rgba.height() as usize == img.size[1] {
+                    let it = it.clone();
+                    self.paste_item(it, hover);
+                    return;
+                }
+            }
+        }
+        let mut raw = Vec::with_capacity(img.pixels.len() * 4);
+        for c in &img.pixels {
+            raw.extend_from_slice(&c.to_srgba_unmultiplied());
+        }
+        if let Some(rgba) = image::RgbaImage::from_raw(img.size[0] as u32, img.size[1] as u32, raw) {
+            let t = self.paste_target(hover);
+            self.add_image(rgba, t);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Suche
+
+    fn run_search(&mut self) {
+        let q: Vec<char> = self.search.query.trim().to_lowercase().chars().collect();
+        self.search.results.clear();
+        self.search.current = 0;
+        self.search.done_query = self.search.query.clone();
+        if q.is_empty() {
+            return;
+        }
+        let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+        for p in 0..n {
+            let chars = self.page_chars(p);
+            let lc: Vec<char> = chars
+                .iter()
+                .map(|c| {
+                    let ch = c.text.chars().next().unwrap_or(' ');
+                    if ch.is_whitespace() || ch == '\u{2}' || ch == '\u{a0}' {
+                        ' '
+                    } else {
+                        ch.to_lowercase().next().unwrap_or(ch)
+                    }
+                })
+                .collect();
+            if lc.len() < q.len() {
+                continue;
+            }
+            let mut i = 0;
+            while i + q.len() <= lc.len() {
+                if lc[i..i + q.len()] == q[..] {
+                    self.search.results.push((p, i, q.len()));
+                    i += q.len();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        // ersten Treffer ab aktueller Seite wählen
+        if let Some(k) = self.search.results.iter().position(|r| r.0 >= self.current_page) {
+            self.search.current = k;
+        }
+        self.goto_result();
+    }
+
+    fn goto_result(&mut self) {
+        if let Some(&(p, a, _)) = self.search.results.get(self.search.current) {
+            let chars = self.page_chars(p);
+            let y = chars.get(a).map(|c| c.rect.min.y).filter(|y| y.is_finite()).unwrap_or(0.0);
+            self.scroll_to(p, y - 80.0 / self.zoom);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Layout / Navigation
+
+    fn layout(&self, avail_w: f32) -> (Vec<Rect>, Vec2) {
+        let Some(doc) = &self.doc else { return (Vec::new(), Vec2::ZERO) };
+        // Jede Seite wird im sichtbaren Bereich zentriert; nur breitere Seiten ragen
+        // hinaus (dann seitlich scrollen).
+        let margin = if platform::TOUCH { 6.0 } else { GAP };
+        let mut y = GAP;
+        let mut total_w = avail_w;
+        let mut rects = Vec::with_capacity(doc.pages.len());
+        for p in &doc.pages {
+            let s = p.size * self.zoom;
+            let x = ((avail_w - s.x) / 2.0).max(margin).round();
+            total_w = total_w.max(x + s.x + margin);
+            rects.push(Rect::from_min_size(pos2(x, y), s));
+            y += s.y + GAP;
+        }
+        (rects, vec2(total_w, y))
+    }
+
+    fn scroll_to(&mut self, page: usize, y_in_page: f32) {
+        let (rects, _) = self.layout(self.viewport.width());
+        if let Some(r) = rects.get(page) {
+            let y = (r.min.y + y_in_page.max(0.0) * self.zoom - if y_in_page <= 0.0 { GAP / 2.0 } else { 0.0 }).max(0.0);
+            self.pending_offset = Some(vec2(self.scroll_offset.x, y));
+            self.current_page = page;
+            self.page_input = (page + 1).to_string();
+        }
+    }
+
+    fn set_zoom(&mut self, z: f32, anchor: Option<Pos2>) {
+        let z = z.clamp(MIN_ZOOM, MAX_ZOOM);
+        if (z - self.zoom).abs() < 1e-4 {
+            return;
+        }
+        let k = z / self.zoom;
+        let local = anchor.map(|a| a - self.viewport.min).unwrap_or(self.viewport.size() / 2.0);
+        let local = if local.x.is_finite() { local } else { Vec2::ZERO };
+        let off = (self.scroll_offset + local) * k - local;
+        self.zoom = z;
+        self.pending_offset = Some(off.max(Vec2::ZERO));
+        self.last_zoom_change = Instant::now();
+        self.fit_width = false;
+    }
+
+    fn fit_zoom(&self, avail_w: f32) -> f32 {
+        let Some(d) = &self.doc else { return 1.0 };
+        let mut widths: Vec<f32> = d.pages.iter().map(|p| p.size.x).collect();
+        widths.sort_by(f32::total_cmp);
+        // Desktop: breiteste Seite passt ganz hinein; Handy: typische Seite (Median) füllt die Breite
+        let w = if platform::TOUCH { widths.get(widths.len() / 2) } else { widths.last() }.copied().unwrap_or(595.0).max(1.0);
+        let margin = if platform::TOUCH { 2.0 * 6.0 } else { 2.0 * GAP + 14.0 };
+        ((avail_w - margin) / w).clamp(MIN_ZOOM, MAX_ZOOM)
+    }
+
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let t = match &self.doc {
+            Some(d) => {
+                let name = d.name.clone();
+                format!("{}{} – SpeedyPDF", name.unwrap_or_else(|| t("Unbenannt", "Untitled").into()), if self.dirty { " •" } else { "" })
+            }
+            None => "SpeedyPDF".into(),
+        };
+        if t != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(t.clone()));
+            self.title = t;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Export / Druck
+
+    fn start_export(&mut self, dlg: &ExportDlg) {
+        let Some(doc) = &self.doc else { return };
+        let n = doc.page_count();
+        let pages: Vec<usize> = match dlg.mode {
+            1 => vec![self.current_page],
+            2 => {
+                let a = dlg.from.clamp(1, n) - 1;
+                let b = dlg.to.clamp(1, n) - 1;
+                (a.min(b)..=a.max(b)).collect()
+            }
+            _ => (0..n).collect(),
+        };
+        let stem = self.file_stem();
+        let single_name = format!("{stem}_{}_{}.{}", t("Seite", "Page"), pages[0] + 1, dlg.fmt.ext());
+        let single = (pages.len() == 1).then_some((single_name.as_str(), dlg.fmt.ext()));
+        let Some(sink) = platform::export_target(single) else { return };
+        let bytes = match self.output_bytes() {
+            Ok(b) => b,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        let pw = self.doc.as_ref().and_then(|d| d.password.clone());
+        self.job = Some(Job::Export(export::start(bytes, pw, pages, dlg.dpi as f32, dlg.fmt, sink, stem)));
+    }
+
+    fn start_print(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        if self.job.is_some() {
+            return;
+        }
+        #[cfg(target_os = "android")]
+        {
+            let _ = doc;
+            match self.output_bytes() {
+                Ok(b) => platform::print_pdf(&self.file_stem(), &b),
+                Err(e) => self.error = Some(e),
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let Some(req) = print::dialog(doc.page_count(), self.current_page) else { return };
+            let bytes = match self.output_bytes() {
+                Ok(b) => b,
+                Err(e) => {
+                    self.error = Some(e);
+                    return;
+                }
+            };
+            let pw = doc.password.clone();
+            self.job = Some(Job::Print(print::start(bytes, pw, req, self.file_stem())));
+        }
+    }
+
+    /// Android: PDF über „Teilen“ an andere Apps geben.
+    #[cfg(target_os = "android")]
+    fn share(&mut self) {
+        match self.output_bytes() {
+            Ok(b) => platform::share_pdf(&format!("{}.pdf", self.file_stem()), &b),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn poll_job(&mut self, ctx: &egui::Context) {
+        let (done, total, finished, result) = match &self.job {
+            Some(Job::Export(j)) => (j.done.load(Ordering::Relaxed), j.total, j.finished.load(Ordering::Acquire), &j.result),
+            Some(Job::Print(j)) => (j.done.load(Ordering::Relaxed), j.total, j.finished.load(Ordering::Acquire), &j.result),
+            None => return,
+        };
+        if finished {
+            let r = result.lock().unwrap().take();
+            let is_export = matches!(self.job, Some(Job::Export(_)));
+            self.job = None;
+            match r {
+                Some(Ok(msg)) => {
+                    self.status = if is_export { format!("{} {msg}", t("Bilder gespeichert:", "Images saved:")) } else { msg };
+                }
+                Some(Err(e)) => self.error = Some(e),
+                None => {}
+            }
+        } else {
+            let what = if matches!(self.job, Some(Job::Export(_))) { t("Exportiere", "Exporting") } else { t("Drucke", "Printing") };
+            self.status = format!("{what} … {done}/{total}");
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+thread_local! {
+    static CTX: std::cell::RefCell<Option<egui::Context>> = const { std::cell::RefCell::new(None) };
+}
+
+fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let l2 = ab.length_sq();
+    if l2 <= f32::EPSILON {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / l2).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
+}
+
+fn setup_fonts(ctx: &egui::Context) -> bool {
+    let mut fonts = egui::FontDefinitions::default();
+    let insert_first = |fonts: &mut egui::FontDefinitions, key: &str, data: egui::FontData| {
+        fonts.font_data.insert(key.into(), Arc::new(data));
+        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, key.into());
+    };
+
+    #[cfg(not(target_os = "android"))]
+    let (strong_font, icon_font, symbol_font) = {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+        let fdir = PathBuf::from(windir).join("Fonts");
+        // Oberfläche: Segoe UI Variable (Windows 11), sonst Segoe UI
+        if let Ok(b) = std::fs::read(fdir.join("SegUIVar.ttf")).or_else(|_| std::fs::read(fdir.join("segoeui.ttf"))) {
+            insert_first(&mut fonts, "ui", egui::FontData::from_owned(b));
+        }
+        (
+            std::fs::read(fdir.join("segoeuib.ttf")).ok().map(egui::FontData::from_owned),
+            // Symbole: Segoe Fluent Icons (Windows 11), sonst Segoe MDL2 Assets (Windows 10)
+            std::fs::read(fdir.join("SegoeIcons.ttf")).or_else(|_| std::fs::read(fdir.join("segmdl2.ttf"))).ok().map(egui::FontData::from_owned),
+            std::fs::read(fdir.join("seguisym.ttf")).ok().map(egui::FontData::from_owned),
+        )
+    };
+
+    #[cfg(target_os = "android")]
+    let (strong_font, icon_font, symbol_font) = {
+        // Oberfläche: Roboto des Systems; Symbole: mitgelieferte Material Icons
+        if let Ok(b) = std::fs::read("/system/fonts/Roboto-Regular.ttf") {
+            insert_first(&mut fonts, "ui", egui::FontData::from_owned(b));
+        }
+        (
+            Some(egui::FontData::from_static(include_bytes!("../assets/fonts/LiberationSans-Bold.ttf"))),
+            Some(egui::FontData::from_static(include_bytes!("../assets/fonts/MaterialIcons-Regular.ttf"))),
+            None::<egui::FontData>,
+        )
+    };
+
+    // Überschriften
+    let prop: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let mut strong = prop.clone();
+    if let Some(f) = strong_font {
+        fonts.font_data.insert("strong".into(), Arc::new(f));
+        strong.insert(0, "strong".into());
+    }
+    fonts.families.insert(FontFamily::Name("strong".into()), strong);
+    let mut icons = prop.clone();
+    if let Some(f) = icon_font {
+        fonts.font_data.insert("icons".into(), Arc::new(f));
+        icons.insert(0, "icons".into());
+    }
+    fonts.families.insert(FontFamily::Name("icons".into()), icons);
+    if let Some(f) = symbol_font {
+        fonts.font_data.insert("symbols".into(), Arc::new(f));
+        fonts.families.entry(FontFamily::Proportional).or_default().push("symbols".into());
+    }
+    let mut has_arial = false;
+    if let (Some(r), Some(b)) = (pdf::font_bytes(false), pdf::font_bytes(true)) {
+        fonts.font_data.insert("arial".into(), Arc::new(egui::FontData::from_static(r)));
+        fonts.font_data.insert("arialbd".into(), Arc::new(egui::FontData::from_static(b)));
+        let fallback: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+        let mut reg = vec!["arial".to_string()];
+        reg.extend(fallback.iter().cloned());
+        let mut bold = vec!["arialbd".to_string()];
+        bold.extend(fallback);
+        fonts.families.insert(FontFamily::Name("arial".into()), reg);
+        fonts.families.insert(FontFamily::Name("arialbd".into()), bold);
+        has_arial = true;
+    }
+    ctx.set_fonts(fonts);
+    CTX.with(|c| *c.borrow_mut() = Some(ctx.clone()));
+    has_arial
+}
+
+impl SpeedyApp {
+    // -----------------------------------------------------------------------
+    // Tastatur & Zwischenablage
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.password.is_some() || self.export_dlg.is_some() || self.error.is_some() || self.merge.is_some() || self.about {
+            return;
+        }
+        let typing = ctx.egui_wants_keyboard_input() || self.editing.is_some();
+        let hover = self.hover_page_point(ctx);
+        let events = ctx.input(|i| i.events.clone());
+        for ev in events {
+            match ev {
+                Event::Copy if !typing => {
+                    if let Some(id) = self.selected_item {
+                        self.copy_item(ctx, id);
+                    } else if let Some(txt) = self.selected_text() {
+                        platform::copy_text(ctx, txt);
+                        self.status = t("Text kopiert", "Text copied").into();
+                    }
+                }
+                Event::Cut if !typing => {
+                    if let Some(id) = self.selected_item {
+                        self.copy_item(ctx, id);
+                        self.delete_item(id);
+                    }
+                }
+                Event::Paste(t) if !typing => self.handle_paste_text(t, hover),
+                Event::PasteImage(img) if !typing => self.handle_paste_image(&img, hover),
+                _ => {}
+            }
+        }
+
+        let cmd = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
+        let cmd_shift = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, k));
+        self.tab_shortcuts(ctx);
+
+        if cmd_shift(Key::S) {
+            self.save(true);
+        } else if cmd(Key::S) {
+            self.save(false);
+        }
+        if cmd(Key::O) {
+            self.dialog_open();
+        }
+        if cmd(Key::P) {
+            self.start_print();
+        }
+        if cmd(Key::F) {
+            self.search.open = true;
+            self.search.focus = true;
+        }
+        if cmd(Key::Plus) || cmd(Key::Equals) {
+            self.set_zoom(self.zoom * 1.2, None);
+        }
+        if cmd(Key::Minus) {
+            self.set_zoom(self.zoom / 1.2, None);
+        }
+        if cmd(Key::Num0) {
+            self.fit_width = true;
+            self.fit_pending = true;
+        }
+        if typing {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) && self.editing.is_some() {
+                self.finish_editing();
+                ctx.memory_mut(|m| m.stop_text_input());
+            }
+            return;
+        }
+        if cmd_shift(Key::Z) || cmd(Key::Y) {
+            self.restore(false);
+        } else if cmd(Key::Z) {
+            self.restore(true);
+        }
+        if cmd(Key::A) {
+            let p = self.current_page;
+            let n = self.page_chars(p).len();
+            if n > 0 {
+                self.selection = Some(TextSel { page: p, a: 0, b: n - 1 });
+                self.selected_item = None;
+            }
+        }
+        let (del, esc, pgdn, pgup, home, end) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
+                i.key_pressed(Key::Escape),
+                i.key_pressed(Key::PageDown),
+                i.key_pressed(Key::PageUp),
+                i.key_pressed(Key::Home),
+                i.key_pressed(Key::End),
+            )
+        });
+        if del {
+            if let Some(id) = self.selected_item {
+                self.delete_item(id);
+            }
+        }
+        if esc {
+            self.selected_item = None;
+            self.selection = None;
+            self.drag = Drag::None;
+            self.tool = Tool::Select;
+            self.search.open = false;
+        }
+        let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(1);
+        if pgdn && self.current_page + 1 < n {
+            self.scroll_to(self.current_page + 1, 0.0);
+        }
+        if pgup {
+            self.scroll_to(self.current_page.saturating_sub(1), 0.0);
+        }
+        if home && !ctx.input(|i| i.modifiers.any()) {
+            self.scroll_to(0, 0.0);
+        }
+        if end && !ctx.input(|i| i.modifiers.any()) {
+            self.scroll_to(n - 1, 0.0);
+        }
+        // Werkzeug-Tasten
+        let keys = ctx.input(|i| {
+            if i.modifiers.any() {
+                None
+            } else if i.key_pressed(Key::V) {
+                Some(Tool::Select)
+            } else if i.key_pressed(Key::H) {
+                Some(Tool::Highlight)
+            } else if i.key_pressed(Key::T) {
+                Some(Tool::Text)
+            } else if i.key_pressed(Key::P) {
+                Some(Tool::Pen)
+            } else if i.key_pressed(Key::W) {
+                Some(Tool::Whiteout)
+            } else {
+                None
+            }
+        });
+        if let Some(t) = keys {
+            self.tool = t;
+            if t != Tool::Select {
+                self.selected_item = None;
+            }
+        }
+    }
+
+    /// Seite und Position unter dem Mauszeiger (aus dem letzten Frame).
+    fn hover_page_point(&self, ctx: &egui::Context) -> Option<(usize, Pos2)> {
+        let p = ctx.pointer_hover_pos()?;
+        if !self.viewport.contains(p) {
+            return None;
+        }
+        let (rects, _) = self.layout(self.viewport.width());
+        let content = p - self.viewport.min + self.scroll_offset;
+        let c = pos2(content.x, content.y);
+        rects.iter().position(|r| r.contains(c)).map(|i| (i, ((c - rects[i].min) / self.zoom).to_pos2()))
+    }
+
+    // -----------------------------------------------------------------------
+    // Seitenansicht
+
+    fn canvas(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let avail = ui.available_size();
+        if self.fit_width && (self.fit_pending || (self.viewport.width() - avail.x).abs() > 0.5) {
+            let z = self.fit_zoom(avail.x);
+            if (z - self.zoom).abs() > 1e-4 {
+                let old = self.zoom;
+                self.zoom = z;
+                self.pending_offset = Some(vec2(0.0, self.scroll_offset.y * z / old));
+                self.last_zoom_change = Instant::now();
+            }
+            self.fit_pending = false;
+        }
+
+        // Strg+Mausrad / Pinch
+        let zd = ctx.input(|i| i.zoom_delta());
+        if zd != 1.0 {
+            if let Some(p) = ctx.pointer_hover_pos().filter(|p| self.viewport.contains(*p)) {
+                self.set_zoom(self.zoom * zd, Some(p));
+            }
+        }
+
+        let (rects, total) = self.layout(avail.x);
+        let mut sa = ScrollArea::both().auto_shrink(false).id_salt("pages");
+        if let Some(off) = self.pending_offset.take() {
+            sa = sa.scroll_offset(off);
+        }
+        let ppp = ctx.pixels_per_point();
+        let out = sa.show_viewport(ui, |ui, vp| {
+            let (rect, resp) = ui.allocate_exact_size(total, Sense::click_and_drag());
+            let origin = rect.min;
+            self.update_current_page(&rects, vp);
+            self.ensure_textures(&ctx, &rects, vp, ppp);
+            let painter = ui.painter().clone();
+            for (i, r) in rects.iter().enumerate() {
+                if !r.intersects(vp.expand(50.0)) {
+                    continue;
+                }
+                let sr = r.translate(origin.to_vec2());
+                painter.rect_filled(sr.translate(vec2(1.5, 2.5)), 0.0, Color32::from_black_alpha(45));
+                match self.textures.get(&i) {
+                    Some(t) => {
+                        painter.image(t.tex.id(), sr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    None => {
+                        painter.rect_filled(sr, 0.0, Color32::WHITE);
+                    }
+                }
+                self.paint_page_overlays(ui, &painter, i, sr);
+            }
+            self.interact(ui, &resp, &rects, origin);
+            self.paint_drag_preview(&painter, &rects, origin);
+            self.text_editor(ui, &rects, origin);
+        });
+        self.scroll_offset = out.state.clamped_offset();
+        self.viewport = out.inner_rect;
+    }
+
+    fn update_current_page(&mut self, rects: &[Rect], vp: Rect) {
+        let y = vp.min.y + vp.height() * 0.35;
+        let mut cur = 0;
+        for (i, r) in rects.iter().enumerate() {
+            if r.min.y - GAP <= y {
+                cur = i;
+            }
+        }
+        self.current_page = cur;
+    }
+
+    fn ensure_textures(&mut self, ctx: &egui::Context, rects: &[Rect], vp: Rect, ppp: f32) {
+        let Some(doc) = &self.doc else { return };
+        let visible: Vec<usize> = (0..rects.len()).filter(|&i| rects[i].intersects(vp.expand(vp.height() * 0.5))).collect();
+        // ältere Texturen außerhalb des Sichtbereichs freigeben
+        if let (Some(&a), Some(&b)) = (visible.first(), visible.last()) {
+            self.textures.retain(|k, _| *k + 2 >= a && *k <= b + 2);
+        }
+        let settling = self.last_zoom_change.elapsed().as_secs_f32() < 0.18;
+        let mut budget = 2;
+        let mut pending = false;
+        for &i in &visible {
+            let r = rects[i];
+            let mut want = (r.width() * ppp).round() as i64;
+            let max_px = 24_000_000.0_f32;
+            let aspect = r.height() / r.width().max(1.0);
+            let cap = (max_px / aspect.max(0.01)).sqrt() as i64;
+            want = want.clamp(1, cap.max(1));
+            let have = self.textures.get(&i).map(|t| t.width_px as i64);
+            let needs = match have {
+                None => true,
+                Some(w) => w != want && !settling,
+            };
+            if !needs {
+                if have.is_some_and(|w| w != want) {
+                    pending = true;
+                }
+                continue;
+            }
+            if budget == 0 {
+                pending = true;
+                continue;
+            }
+            budget -= 1;
+            if let Some(ci) = pdf::render_page(&doc.doc, i, want as i32, true) {
+                let tex = ctx.load_texture(format!("page{i}"), ci, TextureOptions::LINEAR);
+                self.textures.insert(i, PageTex { tex, width_px: want as i32 });
+            }
+        }
+        if pending {
+            ctx.request_repaint_after(std::time::Duration::from_millis(if settling { 180 } else { 0 }));
+        }
+    }
+
+    fn to_screen(&self, sr: Rect, p: Pos2) -> Pos2 {
+        sr.min + p.to_vec2() * self.zoom
+    }
+
+    fn paint_page_overlays(&mut self, ui: &Ui, painter: &egui::Painter, page: usize, sr: Rect) {
+        let z = self.zoom;
+        let ts = |r: Rect| Rect::from_min_max(sr.min + r.min.to_vec2() * z, sr.min + r.max.to_vec2() * z);
+
+        // Suchtreffer
+        if self.search.open && !self.search.results.is_empty() {
+            let hits: Vec<(usize, usize, usize, bool)> = self
+                .search
+                .results
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.0 == page)
+                .map(|(k, r)| (r.0, r.1, r.2, k == self.search.current))
+                .collect();
+            if !hits.is_empty() {
+                let chars = self.page_chars(page);
+                for (_, a, len, cur) in hits {
+                    for r in Self::runs(&chars, a, a + len - 1) {
+                        let c = if cur { Color32::from_rgba_unmultiplied(255, 120, 0, 120) } else { Color32::from_rgba_unmultiplied(255, 200, 0, 90) };
+                        painter.rect_filled(ts(r), 1.0, c);
+                    }
+                }
+            }
+        }
+
+        // Elemente
+        let items: Vec<Item> = self.items.iter().filter(|it| it.page == page).cloned().collect();
+        for it in &items {
+            let editing = self.editing == Some(it.id);
+            match &it.kind {
+                Kind::Highlight { rects, color } => {
+                    for r in rects {
+                        painter.rect_filled(ts(*r), 0.0, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 105));
+                    }
+                }
+                Kind::Whiteout { rect } => {
+                    painter.rect_filled(ts(*rect), 0.0, Color32::WHITE);
+                }
+                Kind::Ink { points, color, width } => {
+                    let pts: Vec<Pos2> = points.iter().map(|p| self.to_screen(sr, *p)).collect();
+                    let stroke = Stroke::new((width * z).max(0.6), *color);
+                    if pts.len() == 1 {
+                        painter.circle_filled(pts[0], stroke.width / 2.0, *color);
+                    } else {
+                        painter.add(egui::Shape::line(pts, stroke));
+                    }
+                }
+                Kind::Text { pos, text, size, color, bold } => {
+                    if !editing {
+                        let g = self.layout_text(text, size * z, *color, *bold);
+                        painter.galley(self.to_screen(sr, *pos), g, *color);
+                    }
+                }
+                Kind::Image { rect, img } => {
+                    let tex = self.image_tex.entry(img.id).or_insert_with(|| {
+                        let ci = ColorImage::from_rgba_unmultiplied(
+                            [img.rgba.width() as usize, img.rgba.height() as usize],
+                            img.rgba.as_raw(),
+                        );
+                        ui.ctx().load_texture(format!("img{}", img.id), ci, TextureOptions::LINEAR)
+                    });
+                    painter.image(tex.id(), ts(*rect), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+            }
+            if self.selected_item == Some(it.id) {
+                let b = ts(self.item_bounds(it)).expand(3.0);
+                painter.rect_stroke(b, CornerRadius::same(2), Stroke::new(1.5, Color32::from_rgb(30, 110, 230)), StrokeKind::Outside);
+                if it.is_resizable() && !editing {
+                    let h = Rect::from_center_size(b.max, vec2(9.0, 9.0));
+                    painter.rect_filled(h, 1.0, Color32::WHITE);
+                    painter.rect_stroke(h, 1.0, Stroke::new(1.5, Color32::from_rgb(30, 110, 230)), StrokeKind::Inside);
+                }
+            }
+        }
+
+        // Textauswahl
+        if let Some(sel) = self.selection.filter(|s| s.page == page) {
+            let chars = self.page_chars(page);
+            let (a, b) = sel.range();
+            let color = if self.tool == Tool::Highlight {
+                let c = self.color_hl();
+                Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 120)
+            } else {
+                SEL_COLOR
+            };
+            for r in Self::runs(&chars, a, b.min(chars.len().saturating_sub(1))) {
+                painter.rect_filled(ts(r), 1.0, color);
+            }
+        }
+    }
+
+    fn page_at(rects: &[Rect], c: Pos2, clamp: bool) -> Option<usize> {
+        if let Some(i) = rects.iter().position(|r| r.contains(c)) {
+            return Some(i);
+        }
+        if !clamp {
+            return None;
+        }
+        rects
+            .iter()
+            .enumerate()
+            .min_by(|a, b| {
+                let da = (a.1.center().y - c.y).abs() - a.1.height() / 2.0;
+                let db = (b.1.center().y - c.y).abs() - b.1.height() / 2.0;
+                da.total_cmp(&db)
+            })
+            .map(|x| x.0)
+    }
+
+    fn interact(&mut self, ui: &mut Ui, resp: &egui::Response, rects: &[Rect], origin: Pos2) {
+        let ctx = ui.ctx().clone();
+        let z = self.zoom;
+        let to_page = |page: usize, screen: Pos2| -> Pos2 { ((screen - origin - rects[page].min.to_vec2()) / z).to_pos2() };
+        let hover = resp.hover_pos().or_else(|| resp.interact_pointer_pos()).and_then(|p| {
+            let c = (p - origin).to_pos2();
+            Self::page_at(rects, c, false).map(|i| (i, to_page(i, p)))
+        });
+
+        // Zwei Finger: immer scrollen (Zoomen erledigt `zoom_delta` im Canvas)
+        if let Some(mt) = ctx.input(|i| i.multi_touch()) {
+            ui.scroll_with_delta(mt.translation_delta);
+            if !matches!(self.drag, Drag::Move { .. } | Drag::Resize { .. }) {
+                self.drag = Drag::None;
+                if self.tool == Tool::Highlight {
+                    self.selection = None;
+                }
+            }
+            return;
+        }
+
+        // Mauszeiger
+        if let Some((pi, p)) = hover {
+            if matches!(self.drag, Drag::None) {
+                let icon = match self.tool {
+                    Tool::Select => {
+                        if self.selected_item.is_some_and(|id| self.on_handle(id, pi, p)) {
+                            CursorIcon::ResizeNwSe
+                        } else if self.item_at(pi, p).is_some() {
+                            CursorIcon::Move
+                        } else if Self::char_at(&self.page_chars(pi), p, 0.5).is_some() {
+                            CursorIcon::Text
+                        } else {
+                            CursorIcon::Default
+                        }
+                    }
+                    Tool::Highlight => {
+                        if Self::char_at(&self.page_chars(pi), p, 0.5).is_some() {
+                            CursorIcon::Text
+                        } else {
+                            CursorIcon::Crosshair
+                        }
+                    }
+                    Tool::Text => CursorIcon::Text,
+                    Tool::Pen | Tool::Whiteout => CursorIcon::Crosshair,
+                };
+                ctx.set_cursor_icon(icon);
+            }
+        }
+
+        // Rechtsklick: Kontextmenü vorbereiten
+        if resp.secondary_clicked() || resp.long_touched() {
+            self.ctx_page_point = hover;
+            if let Some((pi, p)) = hover {
+                if let Some(id) = self.item_at(pi, p) {
+                    self.selected_item = Some(id);
+                    self.selection = None;
+                } else if resp.long_touched() {
+                    // Touch: langes Drücken wählt das Wort unter dem Finger
+                    self.select_word(pi, p);
+                }
+            }
+        }
+        resp.context_menu(|ui| self.context_menu(ui));
+
+        // Doppelklick: Text bearbeiten
+        if resp.double_clicked() {
+            if let Some((pi, p)) = hover {
+                if let Some(id) = self.item_at(pi, p) {
+                    if matches!(self.item(id).map(|i| &i.kind), Some(Kind::Text { .. })) {
+                        self.push_undo();
+                        self.selected_item = Some(id);
+                        self.editing = Some(id);
+                        self.edit_focus_pending = true;
+                        return;
+                    }
+                }
+                if self.tool == Tool::Select {
+                    // Wort auswählen
+                    let chars = self.page_chars(pi);
+                    if let Some(i) = Self::char_at(&chars, p, 0.5) {
+                        let is_word = |k: usize| chars[k].text.chars().next().is_some_and(|c| c.is_alphanumeric());
+                        if is_word(i) {
+                            let mut a = i;
+                            while a > 0 && is_word(a - 1) {
+                                a -= 1;
+                            }
+                            let mut b = i;
+                            while b + 1 < chars.len() && is_word(b + 1) {
+                                b += 1;
+                            }
+                            self.selection = Some(TextSel { page: pi, a, b });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Einfacher Klick
+        if resp.clicked() {
+            let had_edit = self.editing.is_some();
+            self.finish_editing();
+            if let Some((pi, p)) = hover {
+                match self.tool {
+                    Tool::Select | Tool::Highlight | Tool::Pen | Tool::Whiteout => {
+                        let hit = if self.tool == Tool::Select { self.item_at(pi, p) } else { None };
+                        self.selected_item = hit;
+                        self.selection = None;
+                    }
+                    Tool::Text => {
+                        if let Some(id) = self.item_at(pi, p).filter(|id| matches!(self.item(*id).map(|i| &i.kind), Some(Kind::Text { .. }))) {
+                            self.push_undo();
+                            self.selected_item = Some(id);
+                            self.editing = Some(id);
+                            self.edit_focus_pending = true;
+                        } else if !had_edit {
+                            let fam = self.text_family(self.s.text_bold);
+                            let row_h = self.ctx_fonts(|f| f.row_height(&FontId::new(self.s.text_size, fam)));
+                            self.add_text_item(pi, p - vec2(2.0, row_h / 2.0), String::new(), true);
+                        }
+                    }
+                }
+            } else {
+                self.selected_item = None;
+                self.selection = None;
+            }
+        }
+
+        // Ziehen
+        if resp.drag_started_by(PointerButton::Primary) {
+            self.finish_editing();
+            let start = ctx.input(|i| i.pointer.press_origin()).unwrap_or_default();
+            let c = (start - origin).to_pos2();
+            if let Some(pi) = Self::page_at(rects, c, false) {
+                let p = to_page(pi, start);
+                self.drag = match self.tool {
+                    Tool::Select => {
+                        // Touch: wie lange lag der Finger still, bevor er sich bewegt hat?
+                        let held = ctx.input(|i| i.pointer.press_start_time().map(|t| i.time - t)).unwrap_or(0.0);
+                        let long_press = !platform::TOUCH || held >= 0.35;
+                        if let Some(id) = self.selected_item.filter(|id| self.on_handle(*id, pi, p)) {
+                            let it = self.item(id).cloned().unwrap();
+                            let b = self.item_bounds(&it);
+                            self.push_undo();
+                            Drag::Resize { id, start: it, start_bounds: b, start_pos: p }
+                        } else if let Some(id) = self
+                            .item_at(pi, p)
+                            .filter(|id| !platform::TOUCH || self.selected_item == Some(*id) || long_press)
+                        {
+                            self.selected_item = Some(id);
+                            self.selection = None;
+                            self.push_undo();
+                            Drag::Move { id, last: p }
+                        } else if !long_press {
+                            Drag::Scroll
+                        } else {
+                            self.selected_item = None;
+                            let chars = self.page_chars(pi);
+                            match Self::char_at(&chars, p, 3.0) {
+                                Some(a) => {
+                                    self.selection = Some(TextSel { page: pi, a, b: a });
+                                    Drag::TextSel { page: pi, anchor: a }
+                                }
+                                None => {
+                                    self.selection = None;
+                                    if platform::TOUCH {
+                                        Drag::Scroll
+                                    } else {
+                                        Drag::None
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Tool::Highlight => {
+                        let chars = self.page_chars(pi);
+                        match Self::char_at(&chars, p, 3.0) {
+                            Some(a) => {
+                                self.selection = Some(TextSel { page: pi, a, b: a });
+                                Drag::TextSel { page: pi, anchor: a }
+                            }
+                            None => Drag::Rect { page: pi, start: p, cur: p, highlight: true },
+                        }
+                    }
+                    Tool::Pen => Drag::Ink { page: pi, points: vec![p] },
+                    Tool::Whiteout => Drag::Rect { page: pi, start: p, cur: p, highlight: false },
+                    Tool::Text => Drag::None,
+                };
+            }
+        }
+
+        if resp.dragged_by(PointerButton::Primary) && matches!(self.drag, Drag::Scroll) {
+            ui.scroll_with_delta(resp.drag_delta());
+        } else if resp.dragged_by(PointerButton::Primary) {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                // automatisch scrollen am Rand
+                if pos.y > self.viewport.max.y - 20.0 || pos.y < self.viewport.min.y + 20.0 {
+                    ui.scroll_with_delta(vec2(0.0, if pos.y < self.viewport.min.y + 20.0 { 12.0 } else { -12.0 }));
+                }
+                let size_of = |pg: usize| rects[pg].size() / z;
+                match &mut self.drag {
+                    Drag::TextSel { page, anchor } => {
+                        let (page, anchor) = (*page, *anchor);
+                        let p = to_page(page, pos);
+                        let chars = self.page_chars(page);
+                        if let Some(b) = Self::char_at(&chars, p, f32::INFINITY) {
+                            self.selection = Some(TextSel { page, a: anchor, b });
+                        }
+                    }
+                    Drag::Move { id, last } => {
+                        let (id, l) = (*id, *last);
+                        let page = self.items.iter().find(|i| i.id == id).map(|i| i.page).unwrap_or(0);
+                        let p = to_page(page, pos);
+                        if let Drag::Move { last, .. } = &mut self.drag {
+                            *last = p;
+                        }
+                        if let Some(it) = self.item_mut(id) {
+                            it.translate(p - l);
+                        }
+                    }
+                    Drag::Resize { id, start, start_bounds, start_pos } => {
+                        let p = to_page(start.page, pos);
+                        let d = p - *start_pos;
+                        let mut it = start.clone();
+                        let sb = *start_bounds;
+                        let id = *id;
+                        match &mut it.kind {
+                            Kind::Image { rect, .. } => {
+                                let aspect = sb.height() / sb.width().max(0.01);
+                                let w = (sb.width() + d.x).max(8.0);
+                                *rect = Rect::from_min_size(rect.min, vec2(w, w * aspect));
+                            }
+                            Kind::Whiteout { rect } => {
+                                *rect = Rect::from_two_pos(rect.min, rect.max + d);
+                            }
+                            Kind::Text { size, .. } => {
+                                let f = ((sb.width() + d.x) / sb.width().max(1.0)).max(0.05);
+                                *size = (*size * f).clamp(4.0, 300.0);
+                            }
+                            _ => {}
+                        }
+                        if let Some(target) = self.item_mut(id) {
+                            *target = it;
+                        }
+                    }
+                    Drag::Ink { page, points } => {
+                        let pg = *page;
+                        let s = size_of(pg);
+                        let p = to_page(pg, pos).clamp(Pos2::ZERO, s.to_pos2());
+                        if points.last().is_none_or(|l| l.distance(p) > 0.6 / z) {
+                            points.push(p);
+                        }
+                    }
+                    Drag::Rect { page, cur, .. } => {
+                        let pg = *page;
+                        let s = size_of(pg);
+                        *cur = to_page(pg, pos).clamp(Pos2::ZERO, s.to_pos2());
+                    }
+                    Drag::None | Drag::Scroll => {}
+                }
+            }
+        }
+
+        if resp.drag_stopped() {
+            let drag = std::mem::replace(&mut self.drag, Drag::None);
+            match drag {
+                Drag::TextSel { .. } => {
+                    if self.tool == Tool::Highlight {
+                        self.highlight_selection();
+                    }
+                }
+                Drag::Ink { page, points } => {
+                    if !points.is_empty() {
+                        self.push_undo();
+                        self.items.push(Item {
+                            id: new_id(),
+                            page,
+                            kind: Kind::Ink { points: simplify(&points, 0.25), color: self.color_ink(), width: self.s.ink_width },
+                        });
+                    }
+                }
+                Drag::Rect { page, start, cur, highlight } => {
+                    let r = Rect::from_two_pos(start, cur);
+                    if r.width() > 2.0 && r.height() > 2.0 {
+                        self.push_undo();
+                        let kind = if highlight { Kind::Highlight { rects: vec![r], color: self.color_hl() } } else { Kind::Whiteout { rect: r } };
+                        self.items.push(Item { id: new_id(), page, kind });
+                    }
+                }
+                Drag::Move { .. } | Drag::Resize { .. } | Drag::None | Drag::Scroll => {}
+            }
+        }
+    }
+
+    fn select_word(&mut self, page: usize, p: Pos2) {
+        let chars = self.page_chars(page);
+        if let Some(i) = Self::char_at(&chars, p, 0.5) {
+            let is_word = |k: usize| chars[k].text.chars().next().is_some_and(|c| c.is_alphanumeric());
+            if is_word(i) {
+                let mut a = i;
+                while a > 0 && is_word(a - 1) {
+                    a -= 1;
+                }
+                let mut b = i;
+                while b + 1 < chars.len() && is_word(b + 1) {
+                    b += 1;
+                }
+                self.selection = Some(TextSel { page, a, b });
+                self.selected_item = None;
+            }
+        }
+    }
+
+    fn on_handle(&self, id: u64, page: usize, p: Pos2) -> bool {
+        let Some(it) = self.item(id) else { return false };
+        if it.page != page || !it.is_resizable() {
+            return false;
+        }
+        let b = self.item_bounds(it).expand(3.0 / self.zoom);
+        let radius = if platform::TOUCH { 22.0 } else { 7.0 };
+        b.max.distance(p) <= radius / self.zoom
+    }
+
+    fn highlight_selection(&mut self) {
+        let Some(sel) = self.selection.take() else { return };
+        let chars = self.page_chars(sel.page);
+        let (a, b) = sel.range();
+        let rects = Self::runs(&chars, a, b.min(chars.len().saturating_sub(1)));
+        if rects.is_empty() {
+            return;
+        }
+        self.push_undo();
+        self.items.push(Item { id: new_id(), page: sel.page, kind: Kind::Highlight { rects, color: self.color_hl() } });
+    }
+
+    fn paint_drag_preview(&self, painter: &egui::Painter, rects: &[Rect], origin: Pos2) {
+        let z = self.zoom;
+        let sp = |page: usize, p: Pos2| origin + rects[page].min.to_vec2() + p.to_vec2() * z;
+        match &self.drag {
+            Drag::Ink { page, points } => {
+                let pts: Vec<Pos2> = points.iter().map(|p| sp(*page, *p)).collect();
+                painter.add(egui::Shape::line(pts, Stroke::new((self.s.ink_width * z).max(0.6), self.color_ink())));
+            }
+            Drag::Rect { page, start, cur, highlight } => {
+                let r = Rect::from_two_pos(sp(*page, *start), sp(*page, *cur));
+                if *highlight {
+                    let c = self.color_hl();
+                    painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 105));
+                } else {
+                    painter.rect_filled(r, 0.0, Color32::WHITE);
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::GRAY), StrokeKind::Outside);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn text_editor(&mut self, ui: &mut Ui, rects: &[Rect], origin: Pos2) {
+        let Some(id) = self.editing else { return };
+        let Some(it) = self.item(id).cloned() else {
+            self.editing = None;
+            return;
+        };
+        let Kind::Text { pos, mut text, size, color, bold } = it.kind.clone() else { return };
+        let Some(pr) = rects.get(it.page) else { return };
+        let z = self.zoom;
+        let screen = origin + pr.min.to_vec2() + pos.to_vec2() * z;
+        let font = FontId::new(size * z, self.text_family(bold));
+        let g = self.layout_text(&text, size * z, color, bold);
+        let w = (g.size().x + size * z * 2.0).max(60.0);
+        let h = g.size().y.max(size * z * 1.2);
+        let rect = Rect::from_min_size(screen, vec2(w, h));
+        ui.painter().rect_stroke(rect.expand(3.0), 2.0, Stroke::new(1.0, Color32::from_rgb(30, 110, 230)), StrokeKind::Outside);
+        let te_id = Id::unique(("textitem", id));
+        let r = ui.put(
+            rect,
+            TextEdit::multiline(&mut text)
+                .id(te_id)
+                .font(font)
+                .text_color(color)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .desired_width(f32::INFINITY)
+                .desired_rows(1)
+                .background_color(Color32::TRANSPARENT),
+        );
+        if self.edit_focus_pending {
+            r.request_focus();
+            self.edit_focus_pending = false;
+
+        } else if !r.has_focus() {
+            self.finish_editing();
+            return;
+        }
+        if r.changed() {
+            if let Some(Item { kind: Kind::Text { text: t, .. }, .. }) = self.item_mut(id) {
+                *t = text;
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn context_menu(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let target = self.ctx_page_point;
+        if let Some(id) = self.selected_item {
+            if ui.button(ui::il(ui::IC_COPY, t("Kopieren", "Copy"))).clicked() {
+                self.copy_item(&ctx, id);
+                ui.close();
+            }
+            if ui.button(ui::il(ui::IC_CUT, t("Ausschneiden", "Cut"))).clicked() {
+                self.copy_item(&ctx, id);
+                self.delete_item(id);
+                ui.close();
+            }
+            if matches!(self.item(id).map(|i| &i.kind), Some(Kind::Text { .. })) && ui.button(ui::il(ui::IC_EDIT, t("Text bearbeiten", "Edit text"))).clicked() {
+                self.push_undo();
+                self.editing = Some(id);
+                self.edit_focus_pending = true;
+                ui.close();
+            }
+            if ui.button(ui::il(ui::IC_DELETE, t("Löschen", "Delete"))).clicked() {
+                self.delete_item(id);
+                ui.close();
+            }
+            ui.separator();
+        } else if self.selection.is_some() {
+            if ui.button(ui::il(ui::IC_COPY, t("Text kopieren", "Copy text"))).clicked() {
+                if let Some(t) = self.selected_text() {
+                    platform::copy_text(&ctx, t);
+                }
+                ui.close();
+            }
+            if ui.button(ui::il(ui::IC_HIGHLIGHT, t("Markieren", "Highlight"))).clicked() {
+                self.highlight_selection();
+                ui.close();
+            }
+            ui.separator();
+        }
+        if let Some((pi, p)) = target {
+            let img = self.doc.as_ref().and_then(|d| pdf::image_at(&d.doc, pi, &d.pages[pi], p));
+            if let Some(img) = img {
+                if ui.button(ui::il(ui::IC_IMAGE, t("Bild kopieren", "Copy image"))).clicked() {
+                    let ci = ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                    platform::copy_image(&ctx, ci);
+                    self.status = t("Bild kopiert", "Image copied").into();
+                    ui.close();
+                }
+            }
+        }
+        if ui.button(ui::il(ui::IC_PASTE, t("Einfügen", "Paste"))).on_hover_text(t("Text oder Bild aus der Zwischenablage (Strg+V)", "Text or image from the clipboard (Ctrl+V)")).clicked() {
+            // Zwischenablage über egui-Ereignis: Strg+V simulieren ist nicht möglich, daher direkt lesen
+            self.paste_from_system(target);
+            ui.close();
+        }
+        if let Some((pi, p)) = target {
+            if ui.button(ui::il(ui::IC_TEXT, t("Text hier einfügen", "Add text here"))).clicked() {
+                self.add_text_item(pi, p, String::new(), true);
+                ui.close();
+            }
+        }
+        ui.separator();
+        let page = target.map(|t| t.0).unwrap_or(self.current_page);
+        if ui.button(ui::il(ui::IC_ROTATE, t("Seite drehen", "Rotate page"))).clicked() {
+            self.page_op(PageOp::Rotate(vec![page], true));
+            ui.close();
+        }
+        if ui.button(ui::il(ui::IC_DELETE, t("Seite löschen", "Delete page"))).clicked() {
+            self.page_op(PageOp::Delete(vec![page]));
+            ui.close();
+        }
+    }
+
+    fn paste_from_system(&mut self, target: Option<(usize, Pos2)>) {
+        if let Some(txt) = platform::clipboard_text() {
+            self.handle_paste_text(txt.replace("\r\n", "\n"), target);
+        } else if let Some(img) = platform::clipboard_image() {
+            self.handle_paste_image(&img, target);
+        } else {
+            self.status = t("Zwischenablage ist leer", "Clipboard is empty").into();
+        }
+    }
+}
+
+/// Punktliste ausdünnen (Ramer-Douglas-Peucker).
+fn simplify(points: &[Pos2], eps: f32) -> Vec<Pos2> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let (a, b) = (points[0], *points.last().unwrap());
+    let (mut idx, mut dmax) = (0, 0.0);
+    for (i, p) in points.iter().enumerate().take(points.len() - 1).skip(1) {
+        let d = dist_to_segment(*p, a, b);
+        if d > dmax {
+            idx = i;
+            dmax = d;
+        }
+    }
+    if dmax > eps {
+        let mut l = simplify(&points[..=idx], eps);
+        let r = simplify(&points[idx..], eps);
+        l.pop();
+        l.extend(r);
+        l
+    } else {
+        vec![a, b]
+    }
+}

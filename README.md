@@ -1,0 +1,68 @@
+# SpeedyPDF
+
+Schneller, schlanker PDF-Editor für Windows – geschrieben in Rust (egui + PDFium). Deutsch und Englisch
+(folgt der Windows-Sprache, umschaltbar im Katzen-Menü → Sprache).
+
+## Funktionen
+
+- **Ansehen**: fließendes Scrollen, Zoom (Strg+Mausrad, Strg ±, Strg+0 = Seitenbreite), Seitenleiste mit Vorschaubildern, Suche (Strg+F)
+- **Text auswählen & kopieren** (Strg+C), Doppelklick wählt ein Wort, Strg+A die ganze Seite
+- **Farbig markieren** (H): über Text ziehen – oder auf freier Fläche einen Bereich aufziehen; 5 Farben
+- **Text einfügen** (T): klicken und tippen; Farbe, Größe, Fett; Doppelklick bearbeitet
+- **Bilder einfügen**: Knopf „Bild“, Drag & Drop oder Strg+V aus der Zwischenablage
+- **Stift** (P) für Freihand, **Abdecken** (W) für weiße Flächen
+- **Elemente** verschieben, an der Ecke vergrößern, Strg+C / Strg+X / Strg+V, Entf
+- **Bild aus der PDF kopieren**: Rechtsklick auf ein Bild in der PDF
+- **Als Bild exportieren**: PNG/JPG, 72–600 dpi, alle/aktuelle/Bereich
+- **Drucken** (Strg+P) über den Windows-Druckdialog
+- **Seiten sortieren**: Vorschaubilder in der Seitenleiste per Drag & Drop verschieben – oder „Seiten“ öffnen:
+  Übersicht aller Seiten, mehrere wählen (Strg/Umschalt+Klick), ziehen, drehen, löschen, Reihenfolge umkehren
+- **PDFs zusammenfügen**: Ebenen-Symbol oder mehrere PDFs ins Fenster ziehen, Reihenfolge festlegen, fertig
+- **Seiten**: drehen, löschen, leere Seite, andere PDF einfügen (Rechtsklick auf Vorschaubild)
+- Rückgängig/Wiederholen (Strg+Z / Strg+Y), passwortgeschützte PDFs, zuletzt geöffnete Dateien
+
+Eingefügte Elemente bleiben bis zum Schließen bearbeitbar; beim Speichern werden sie fest in die PDF geschrieben
+(Markierungen mit „Multiplizieren“, damit der Text darunter lesbar bleibt; Text mit eingebetteter Arial).
+
+## Bauen
+
+Voraussetzungen: Rust (MSVC), Visual Studio Build Tools (C++), Inno Setup 6.
+
+```powershell
+.\build-installer.ps1        # -> dist\SpeedyPDF-Setup-<version>.exe
+cargo run -- datei.pdf       # Entwicklung (nutzt vendor\pdfium\pdfium.dll)
+cargo test                   # Rundlauf-Test: Elemente schreiben, rendern, Text prüfen
+```
+
+Icon neu erzeugen (aus `assets/speedypdf.svg`): `cd tools/mkicon; cargo run --release`
+
+## Android
+
+Gleicher Rust-Code (Bibliothek `speedypdf`), angepasste Touch-Oberfläche: Werkzeuge unten,
+Wischen scrollt, zwei Finger zoomen, langes Drücken öffnet das Kontextmenü bzw. wählt ein Wort,
+lang drücken und ziehen wählt Text aus. Dateien über den Android-Dateiauswähler, Speichern zurück
+an den Ursprungsort, „Teilen“, Drucken über den Android-Druckdienst, Bildexport in die Galerie
+(Bilder/SpeedyPDF), „Öffnen mit SpeedyPDF“ aus anderen Apps.
+
+Voraussetzungen: Android SDK (Plattform 36, Build-Tools, NDK 28), JDK 21, `cargo install cargo-ndk`,
+Rust-Ziele `aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`.
+
+```powershell
+.uild-android.ps1 -Install     # Test-APK (x86_64) bauen und im Emulator starten
+.uild-android.ps1 -Release     # Play-Store-Bundle: androidppuild\outputsundleeleasepp-release.aab
+```
+
+Aufbau: `src/platform/android.rs` (JNI) ↔ `android/app/src/main/java/ch/sabineundmarc/speedypdf/MainActivity.java`.
+Schriften für Android liegen in `assets/fonts` (Liberation Sans – metrisch identisch zu Arial –
+und Material Icons, beide frei lizenziert).
+
+## Standardprogramm
+
+Der Installer registriert SpeedyPDF für `.pdf` und bietet am Ende „Als Standard-PDF-Programm festlegen“ an.
+Windows erlaubt Programmen nicht, sich selbst zum Standard zu machen – es öffnet sich daher die Seite
+*Einstellungen → Standard-Apps → SpeedyPDF*, dort bei `.pdf` SpeedyPDF auswählen.
+Jederzeit erneut über ☰ → „Als Standard-PDF-Programm festlegen“ oder `SpeedyPDF.exe --set-default`.
+
+## Lizenzen
+
+PDFium (`vendor/pdfium`, Build chromium/8125 von bblanchon/pdfium-binaries): BSD-3-Clause/Apache-2.0, siehe `vendor/pdfium/LICENSE.txt`.

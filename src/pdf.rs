@@ -1,0 +1,639 @@
+//! PDFium-Anbindung: Laden, Rendern, Koordinaten, Text und Ausgabe.
+
+use egui::{pos2, Color32, ColorImage, Pos2, Rect, Vec2};
+use pdfium_render::prelude::*;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+static PDFIUM: OnceLock<&'static Pdfium> = OnceLock::new();
+
+/// Lädt pdfium.dll (neben der EXE, sonst aus vendor/ für die Entwicklung).
+pub fn init() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        if PDFIUM.get().is_some() {
+            return Ok(());
+        }
+        let b = Pdfium::bind_to_library("libpdfium.so").map_err(|e| format!("{e:?}"))?;
+        let p: &'static Pdfium = Box::leak(Box::new(Pdfium::new(b)));
+        let _ = PDFIUM.set(p);
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
+    static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = INIT.lock().unwrap_or_else(|e| e.into_inner());
+    if PDFIUM.get().is_some() {
+        return Ok(());
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            dirs.push(d.to_path_buf());
+        }
+    }
+    dirs.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/pdfium")));
+    dirs.push(PathBuf::from("."));
+    let mut last = String::from("pdfium.dll nicht gefunden");
+    for d in dirs {
+        match Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(&d)) {
+            Ok(b) => {
+                let p: &'static Pdfium = Box::leak(Box::new(Pdfium::new(b)));
+                let _ = PDFIUM.set(p);
+                return Ok(());
+            }
+            Err(e) => last = format!("{e:?}"),
+        }
+    }
+    Err(last)
+}
+
+pub fn pdfium() -> &'static Pdfium {
+    PDFIUM.get().expect("PDFium nicht initialisiert")
+}
+
+pub type Doc = PdfDocument<'static>;
+
+pub enum LoadError {
+    NeedsPassword,
+    Other(String),
+}
+
+pub fn load(bytes: &[u8], password: Option<&str>) -> Result<Doc, LoadError> {
+    pdfium().load_pdf_from_byte_vec(bytes.to_vec(), password).map_err(|e| {
+        let s = format!("{e:?}");
+        if s.contains("Password") {
+            LoadError::NeedsPassword
+        } else {
+            LoadError::Other(s)
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Koordinaten
+
+/// Affine Abbildung: x' = a·x + c·y + e, y' = b·x + d·y + f
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub e: f32,
+    pub f: f32,
+}
+
+impl Affine {
+    pub fn apply(&self, p: Pos2) -> Pos2 {
+        pos2(self.a * p.x + self.c * p.y + self.e, self.b * p.x + self.d * p.y + self.f)
+    }
+    pub fn inverse(&self) -> Affine {
+        let det = self.a * self.d - self.b * self.c;
+        let (a, b, c, d) = (self.d / det, -self.b / det, -self.c / det, self.a / det);
+        Affine { a, b, c, d, e: -(a * self.e + c * self.f), f: -(b * self.e + d * self.f) }
+    }
+    /// Lineare Skalierung (für Strichbreiten).
+    pub fn scale(&self) -> f32 {
+        (self.a * self.d - self.b * self.c).abs().sqrt()
+    }
+}
+
+/// Größe und Koordinatenabbildung einer Seite.
+#[derive(Clone, Copy, Debug)]
+pub struct PageInfo {
+    /// Anzeigegröße in Punkt (inkl. Seitendrehung)
+    pub size: Vec2,
+    /// PDF-Benutzerraum → Anzeige
+    pub to_disp: Affine,
+    /// Anzeige → PDF-Benutzerraum
+    pub to_pdf: Affine,
+}
+
+pub fn page_info(page: &PdfPage) -> PageInfo {
+    let w = page.width().value;
+    let h = page.height().value;
+    const S: f32 = 16.0;
+    let cfg = PdfRenderConfig::new().set_fixed_size((w * S).round() as i32, (h * S).round() as i32);
+    let p = |x: f32, y: f32| {
+        page.points_to_pixels(PdfPoints::new(x), PdfPoints::new(y), &cfg)
+            .map(|(px, py)| (px as f32 / S, py as f32 / S))
+    };
+    let to_disp = match (p(0.0, 0.0), p(1000.0, 0.0), p(0.0, 1000.0)) {
+        (Ok(o), Ok(x), Ok(y)) => Affine {
+            a: (x.0 - o.0) / 1000.0,
+            b: (x.1 - o.1) / 1000.0,
+            c: (y.0 - o.0) / 1000.0,
+            d: (y.1 - o.1) / 1000.0,
+            e: o.0,
+            f: o.1,
+        },
+        _ => Affine { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: 0.0, f: h },
+    };
+    PageInfo { size: Vec2::new(w, h), to_disp, to_pdf: to_disp.inverse() }
+}
+
+fn disp_rect(info: &PageInfo, r: PdfRect) -> Rect {
+    let (l, b, rr, t) = (r.left().value, r.bottom().value, r.right().value, r.top().value);
+    let pts = [pos2(l, b), pos2(rr, b), pos2(l, t), pos2(rr, t)].map(|p| info.to_disp.apply(p));
+    Rect::from_points(&pts)
+}
+
+// ---------------------------------------------------------------------------
+// Text
+
+#[derive(Clone, Debug)]
+pub struct PageChar {
+    pub text: String,
+    /// Anzeige-Rechteck; `Rect::NOTHING` bei generierten Zeichen ohne Box
+    pub rect: Rect,
+}
+
+pub fn page_chars(doc: &Doc, idx: usize, info: &PageInfo) -> Vec<PageChar> {
+    let mut out = Vec::new();
+    let Ok(page) = doc.pages().get(idx as PdfPageIndex) else { return out };
+    let Ok(text) = page.text() else { return out };
+    for ch in text.chars().iter() {
+        let s = ch.unicode_string().unwrap_or_default();
+        let rect = match ch.loose_bounds() {
+            Ok(r) if r.width().value > 0.0 || r.height().value > 0.0 => disp_rect(info, r),
+            _ => Rect::NOTHING,
+        };
+        out.push(PageChar { text: s, rect });
+    }
+    out
+}
+
+/// Bild-Objekt der PDF an einer Anzeige-Position (oberstes zuerst).
+pub fn image_at(doc: &Doc, idx: usize, info: &PageInfo, p: Pos2) -> Option<image::RgbaImage> {
+    let page = doc.pages().get(idx as PdfPageIndex).ok()?;
+    let q = info.to_pdf.apply(p);
+    let (x, y) = (PdfPoints::new(q.x), PdfPoints::new(q.y));
+    let objs: Vec<_> = page.objects().iter().collect();
+    for obj in objs.iter().rev() {
+        if let Some(img) = obj.as_image_object() {
+            if let Ok(b) = obj.bounds() {
+                if b.to_rect().contains(x, y) {
+                    let di = img.get_processed_image(doc).or_else(|_| img.get_raw_image()).ok()?;
+                    return Some(di.to_rgba8());
+                }
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Rendern
+
+pub fn render_page(doc: &Doc, idx: usize, width_px: i32, annotations: bool) -> Option<ColorImage> {
+    let page = doc.pages().get(idx as PdfPageIndex).ok()?;
+    let cfg = PdfRenderConfig::new()
+        .set_target_width(width_px.max(1))
+        .render_form_data(annotations)
+        .render_annotations(annotations)
+        .set_text_smoothing(true)
+        .set_image_smoothing(true)
+        .set_path_smoothing(true);
+    let bmp = page.render_with_config(&cfg).ok()?;
+    let (w, h) = (bmp.width() as usize, bmp.height() as usize);
+    let rgba = bmp.as_rgba_bytes();
+    Some(ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+}
+
+/// Seite als `image::RgbaImage` in gegebener DPI rendern.
+pub fn render_page_dpi(doc: &Doc, idx: usize, dpi: f32) -> Option<image::RgbaImage> {
+    let page = doc.pages().get(idx as PdfPageIndex).ok()?;
+    let w = (page.width().value / 72.0 * dpi).round().max(1.0) as i32;
+    let cfg = PdfRenderConfig::new()
+        .set_target_width(w)
+        .render_form_data(true)
+        .render_annotations(true)
+        .use_print_quality(true);
+    let bmp = page.render_with_config(&cfg).ok()?;
+    image::RgbaImage::from_raw(bmp.width() as u32, bmp.height() as u32, bmp.as_rgba_bytes())
+}
+
+// ---------------------------------------------------------------------------
+// Ausgabe: Elemente fest in eine PDF schreiben
+
+/// Fertig berechnete Ausgabe-Elemente (Text bereits in Zeilen umgebrochen).
+pub enum Out {
+    Poly { page: usize, pts: Vec<Pos2>, fill: Color32, multiply: bool },
+    Ink { page: usize, pts: Vec<Pos2>, color: Color32, width: f32 },
+    TextLine { page: usize, text: String, baseline: Pos2, size: f32, color: Color32, bold: bool },
+    Image { page: usize, rect: Rect, img: Arc<crate::items::ImageData> },
+}
+
+impl Out {
+    fn page(&self) -> usize {
+        match self {
+            Out::Poly { page, .. } | Out::Ink { page, .. } | Out::TextLine { page, .. } | Out::Image { page, .. } => *page,
+        }
+    }
+}
+
+/// Schrift für eingefügten Text. Windows: Arial; Android: Liberation Sans
+/// (metrisch identisch zu Arial, SIL OFL, im Programm mitgeliefert).
+#[cfg(target_os = "android")]
+pub fn font_bytes(bold: bool) -> Option<&'static [u8]> {
+    Some(if bold {
+        include_bytes!("../assets/fonts/LiberationSans-Bold.ttf")
+    } else {
+        include_bytes!("../assets/fonts/LiberationSans-Regular.ttf")
+    })
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn font_bytes(bold: bool) -> Option<&'static [u8]> {
+    static REG: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    static BOLD: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    let (cell, file) = if bold { (&BOLD, "arialbd.ttf") } else { (&REG, "arial.ttf") };
+    cell.get_or_init(|| std::fs::read(PathBuf::from(&windir).join("Fonts").join(file)).ok())
+        .as_deref()
+}
+
+fn pcolor(c: Color32) -> PdfColor {
+    PdfColor::new(c.r(), c.g(), c.b(), c.a())
+}
+
+pub fn build_output(bytes: &[u8], password: Option<&str>, outs: &[Out]) -> Result<Vec<u8>, String> {
+    let mut doc = load(bytes, password).map_err(|e| match e {
+        LoadError::NeedsPassword => crate::i18n::t("Passwort erforderlich", "Password required").to_string(),
+        LoadError::Other(s) => s,
+    })?;
+    if outs.is_empty() {
+        return doc.save_to_bytes().map_err(|e| format!("{e:?}"));
+    }
+    // Nur die tatsächlich verwendeten Schriftvarianten einbetten
+    let need_reg = outs.iter().any(|o| matches!(o, Out::TextLine { bold: false, .. }));
+    let need_bold = outs.iter().any(|o| matches!(o, Out::TextLine { bold: true, .. }));
+    let (mut f_reg, mut f_bold) = (None, None);
+    if need_reg {
+        f_reg = font_bytes(false).and_then(|b| doc.fonts_mut().load_true_type_from_bytes(b, true).ok());
+        if f_reg.is_none() {
+            f_reg = Some(doc.fonts_mut().helvetica());
+        }
+    }
+    if need_bold {
+        f_bold = font_bytes(true).and_then(|b| doc.fonts_mut().load_true_type_from_bytes(b, true).ok());
+        if f_bold.is_none() {
+            f_bold = Some(doc.fonts_mut().helvetica_bold());
+        }
+    }
+    let n = doc.pages().len() as usize;
+    for pi in 0..n {
+        let mine: Vec<&Out> = outs.iter().filter(|o| o.page() == pi).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let mut page = doc.pages().get(pi as PdfPageIndex).map_err(|e| format!("{e:?}"))?;
+        let info = page_info(&page);
+        let m = info.to_pdf;
+        for o in mine {
+            let r: Result<(), PdfiumError> = (|| {
+                match o {
+                    Out::Poly { pts, fill, multiply, .. } => {
+                        if pts.len() < 3 {
+                            return Ok(());
+                        }
+                        let p0 = m.apply(pts[0]);
+                        let mut path = PdfPagePathObject::new(
+                            &doc,
+                            PdfPoints::new(p0.x),
+                            PdfPoints::new(p0.y),
+                            None,
+                            None,
+                            Some(pcolor(*fill)),
+                        )?;
+                        for p in &pts[1..] {
+                            let q = m.apply(*p);
+                            path.line_to(PdfPoints::new(q.x), PdfPoints::new(q.y))?;
+                        }
+                        path.close_path()?;
+                        if *multiply {
+                            path.set_blend_mode(PdfPageObjectBlendMode::Multiply)?;
+                        }
+                        page.objects_mut().add_path_object(path)?;
+                    }
+                    Out::Ink { pts, color, width, .. } => {
+                        if pts.is_empty() {
+                            return Ok(());
+                        }
+                        let p0 = m.apply(pts[0]);
+                        let mut path = PdfPagePathObject::new(
+                            &doc,
+                            PdfPoints::new(p0.x),
+                            PdfPoints::new(p0.y),
+                            Some(pcolor(*color)),
+                            Some(PdfPoints::new(*width * m.scale())),
+                            None,
+                        )?;
+                        if pts.len() == 1 {
+                            path.line_to(PdfPoints::new(p0.x + 0.01), PdfPoints::new(p0.y))?;
+                        }
+                        for p in &pts[1..] {
+                            let q = m.apply(*p);
+                            path.line_to(PdfPoints::new(q.x), PdfPoints::new(q.y))?;
+                        }
+                        path.set_line_cap(PdfPageObjectLineCap::Round)?;
+                        path.set_line_join(PdfPageObjectLineJoin::Round)?;
+                        page.objects_mut().add_path_object(path)?;
+                    }
+                    Out::TextLine { text, baseline, size, color, bold, .. } => {
+                        if text.trim().is_empty() {
+                            return Ok(());
+                        }
+                        let font = if *bold { f_bold.unwrap() } else { f_reg.unwrap() };
+                        let mut obj = PdfPageTextObject::new(&doc, text, font, PdfPoints::new(*size))?;
+                        obj.set_fill_color(pcolor(*color))?;
+                        let mut obj = page.objects_mut().add_text_object(obj)?;
+                        let o = m.apply(*baseline);
+                        obj.transform(m.a, m.b, -m.c, -m.d, o.x, o.y)?;
+                    }
+                    Out::Image { rect, img, .. } => {
+                        let dynimg = image::DynamicImage::ImageRgba8(img.rgba.clone());
+                        let obj = PdfPageImageObject::new(&doc, &dynimg)?;
+                        let mut obj = page.objects_mut().add_image_object(obj)?;
+                        let (w, h) = (rect.width(), rect.height());
+                        let o = m.apply(pos2(rect.min.x, rect.max.y));
+                        obj.transform(m.a * w, m.b * w, -m.c * h, -m.d * h, o.x, o.y)?;
+                    }
+                }
+                Ok(())
+            })();
+            r.map_err(|e| format!("{}: {e:?}", crate::i18n::t("Element konnte nicht geschrieben werden", "Could not write element")))?;
+        }
+    }
+    doc.save_to_bytes().map_err(|e| format!("{e:?}"))
+}
+
+/// Mehrere PDF-Dateien zu einer neuen PDF zusammenfügen.
+/// `files`: (Anzeigename, Inhalt) in gewünschter Reihenfolge.
+pub fn merge(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    let mut out = pdfium().create_new_pdf().map_err(|e| format!("{e:?}"))?;
+    for (name, bytes) in files {
+        let src = load(bytes, None).map_err(|e| match e {
+            LoadError::NeedsPassword => format!(
+                "{name}: {}",
+                crate::i18n::t("passwortgeschützt – bitte zuerst einzeln öffnen und ohne Passwort speichern.", "password protected – open it on its own first and save it without a password.")
+            ),
+            LoadError::Other(s) => format!("{name}: {s}"),
+        })?;
+        out.pages_mut().append(&src).map_err(|e| format!("{name}: {e:?}"))?;
+    }
+    out.save_to_bytes().map_err(|e| format!("{e:?}"))
+}
+
+// ---------------------------------------------------------------------------
+// Dokument
+
+pub struct Document {
+    /// Speicherort: Dateipfad (Windows) oder content://-URI (Android)
+    pub path: Option<PathBuf>,
+    /// Anzeigename der Datei
+    pub name: Option<String>,
+    pub bytes: Arc<Vec<u8>>,
+    pub password: Option<String>,
+    pub doc: Doc,
+    pub pages: Vec<PageInfo>,
+}
+
+impl Document {
+    pub fn open(bytes: Arc<Vec<u8>>, password: Option<String>, path: Option<PathBuf>) -> Result<Self, LoadError> {
+        let doc = load(&bytes, password.as_deref())?;
+        let name = path.as_ref().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().to_string());
+        let mut d = Document { path, name, bytes, password, doc, pages: Vec::new() };
+        d.refresh_pages();
+        Ok(d)
+    }
+
+    pub fn refresh_pages(&mut self) {
+        self.pages = self.doc.pages().iter().map(|p| page_info(&p)).collect();
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Nach einer Seitenoperation: Bytes neu erzeugen und Dokument neu laden.
+    fn commit(&mut self) -> Result<(), String> {
+        let bytes = self.doc.save_to_bytes().map_err(|e| format!("{e:?}"))?;
+        self.set_bytes(Arc::new(bytes))
+    }
+
+    pub fn set_bytes(&mut self, bytes: Arc<Vec<u8>>) -> Result<(), String> {
+        let doc = load(&bytes, self.password.as_deref()).map_err(|e| match e {
+            LoadError::NeedsPassword => crate::i18n::t("Passwort erforderlich", "Password required").into(),
+            LoadError::Other(s) => s,
+        })?;
+        self.doc = doc;
+        self.bytes = bytes;
+        self.refresh_pages();
+        Ok(())
+    }
+
+    /// Seite um 90° drehen (`cw` = im Uhrzeigersinn).
+    /// Seiten um 90° drehen (`cw` = im Uhrzeigersinn) – alle in einem Schritt.
+    pub fn rotate_pages(&mut self, pages: &[usize], cw: bool) -> Result<(), String> {
+        use PdfPageRenderRotation as R;
+        let order = [R::None, R::Degrees90, R::Degrees180, R::Degrees270];
+        for &idx in pages {
+            let mut page = self.doc.pages().get(idx as PdfPageIndex).map_err(|e| format!("{e:?}"))?;
+            let cur = page.rotation().unwrap_or(R::None);
+            let i = order.iter().position(|r| *r == cur).unwrap_or(0);
+            page.set_rotation(if cw { order[(i + 1) % 4] } else { order[(i + 3) % 4] });
+        }
+        self.commit()
+    }
+
+    pub fn delete_page(&mut self, idx: usize) -> Result<(), String> {
+        if self.page_count() <= 1 {
+            return Err(crate::i18n::t("Die letzte Seite kann nicht gelöscht werden.", "The last page cannot be deleted.").into());
+        }
+        let page = self.doc.pages().get(idx as PdfPageIndex).map_err(|e| format!("{e:?}"))?;
+        page.delete().map_err(|e| format!("{e:?}"))?;
+        self.commit()
+    }
+
+    /// Seiten neu anordnen: `order[k]` = alter Index der Seite, die an Position k stehen soll.
+    pub fn reorder(&mut self, order: &[usize]) -> Result<(), String> {
+        let n = self.page_count();
+        if order.len() != n || order.iter().enumerate().all(|(k, &i)| k == i) {
+            return Ok(());
+        }
+        let src = load(&self.bytes, self.password.as_deref())
+            .map_err(|_| crate::i18n::t("Kopie fehlgeschlagen", "Copy failed").to_string())?;
+        // Seiten in neuer Reihenfolge hinten anfügen, dann die alten entfernen
+        for (k, &i) in order.iter().enumerate() {
+            self.doc
+                .pages_mut()
+                .copy_page_from_document(&src, i as PdfPageIndex, (n + k) as PdfPageIndex)
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        for i in (0..n).rev() {
+            self.doc.pages().get(i as PdfPageIndex).map_err(|e| format!("{e:?}"))?.delete().map_err(|e| format!("{e:?}"))?;
+        }
+        drop(src);
+        self.commit()
+    }
+
+    /// Andere PDF an Position `at` einfügen. Gibt die Anzahl eingefügter Seiten zurück.
+    pub fn insert_pdf(&mut self, other: &[u8], at: usize) -> Result<usize, String> {
+        let src = load(other, None).map_err(|e| match e {
+            LoadError::NeedsPassword => crate::i18n::t("Die einzufügende PDF ist passwortgeschützt.", "The PDF to insert is password protected.").to_string(),
+            LoadError::Other(s) => s,
+        })?;
+        let n = src.pages().len();
+        if n == 0 {
+            return Ok(0);
+        }
+        self.doc
+            .pages_mut()
+            .copy_page_range_from_document(&src, 0..=(n - 1), at as PdfPageIndex)
+            .map_err(|e| format!("{e:?}"))?;
+        drop(src);
+        self.commit()?;
+        Ok(n as usize)
+    }
+
+    pub fn insert_blank(&mut self, at: usize) -> Result<(), String> {
+        let size = self.pages.get(at.saturating_sub(1)).map(|p| p.size).unwrap_or(Vec2::new(595.0, 842.0));
+        let paper = PdfPagePaperSize::Custom(PdfPoints::new(size.x), PdfPoints::new(size.y));
+        self.doc
+            .pages_mut()
+            .create_page_at_index(paper, at as PdfPageIndex)
+            .map_err(|e| format!("{e:?}"))?;
+        self.commit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::vec2;
+
+    fn out_dir() -> PathBuf {
+        let d = std::env::var("SPEEDY_TEST_OUT").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join("speedypdf-test"));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Erzeugt eine Test-PDF (3 Seiten, eine davon gedreht) und schreibt Elemente hinein.
+    #[test]
+    fn roundtrip() {
+        init().unwrap();
+        let mut doc = pdfium().create_new_pdf().unwrap();
+        let font = doc.fonts_mut().helvetica();
+        for i in 0..3 {
+            let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4()).unwrap();
+            for l in 0..20 {
+                page.objects_mut()
+                    .create_text_object(
+                        PdfPoints::new(60.0),
+                        PdfPoints::new(780.0 - l as f32 * 24.0),
+                        format!("Seite {} Zeile {} – Hallo Welt, Grüße aus SpeedyPDF!", i + 1, l + 1),
+                        font,
+                        PdfPoints::new(14.0),
+                    )
+                    .unwrap();
+            }
+            if i == 2 {
+                page.set_rotation(PdfPageRenderRotation::Degrees90);
+            }
+        }
+        let bytes = doc.save_to_bytes().unwrap();
+        std::fs::write(out_dir().join("test.pdf"), &bytes).unwrap();
+
+        let d = Document::open(Arc::new(bytes.clone()), None, None).ok().unwrap();
+        assert_eq!(d.page_count(), 3);
+        // Anzeige-Mapping: Seite 1 Ursprung unten links → (0, 842)
+        let p0 = d.pages[0].to_disp.apply(pos2(0.0, 0.0));
+        assert!((p0.x).abs() < 0.2 && (p0.y - 842.0).abs() < 0.2, "{p0:?}");
+        assert!((d.pages[2].size.x - 842.0).abs() < 0.5, "gedrehte Seite {:?}", d.pages[2].size);
+        let chars = page_chars(&d.doc, 0, &d.pages[0]);
+        assert!(chars.len() > 100);
+        let first = chars.iter().find(|c| c.rect.is_positive()).unwrap();
+        // Erste Zeile liegt oben (y ≈ 842-780 = 62 Baseline)
+        assert!(first.rect.max.y > 50.0 && first.rect.max.y < 70.0, "{:?}", first.rect);
+
+        let img = Arc::new(crate::items::ImageData {
+            id: 1,
+            rgba: image::RgbaImage::from_fn(40, 20, |x, _| image::Rgba([(x * 6) as u8, 80, 200, 255])),
+        });
+        let outs = vec![
+            Out::Poly { page: 0, pts: vec![first.rect.left_top(), pos2(300.0, first.rect.min.y), pos2(300.0, first.rect.max.y), first.rect.left_bottom()], fill: Color32::from_rgb(255, 235, 59), multiply: true },
+            Out::TextLine { page: 0, text: "Eingefügter Text äöü ß €".into(), baseline: pos2(60.0, 600.0), size: 18.0, color: Color32::RED, bold: true },
+            Out::Ink { page: 0, pts: vec![pos2(60.0, 650.0), pos2(200.0, 700.0), pos2(300.0, 640.0)], color: Color32::BLUE, width: 3.0 },
+            Out::Image { page: 0, rect: Rect::from_min_size(pos2(350.0, 600.0), vec2(160.0, 80.0)), img: img.clone() },
+            Out::TextLine { page: 2, text: "Gedrehte Seite: Text oben links".into(), baseline: pos2(40.0, 40.0), size: 16.0, color: Color32::BLACK, bold: false },
+            Out::Image { page: 2, rect: Rect::from_min_size(pos2(600.0, 40.0), vec2(160.0, 80.0)), img },
+            Out::Poly { page: 2, pts: vec![pos2(40.0, 100.0), pos2(300.0, 100.0), pos2(300.0, 140.0), pos2(40.0, 140.0)], fill: Color32::WHITE, multiply: false },
+        ];
+        let out = build_output(&bytes, None, &outs).unwrap();
+        std::fs::write(out_dir().join("test-out.pdf"), &out).unwrap();
+        let od = load(&out, None).ok().unwrap();
+        for i in [0usize, 2] {
+            render_page_dpi(&od, i, 96.0).unwrap().save(out_dir().join(format!("test-out-{i}.png"))).unwrap();
+        }
+        // Text muss wieder auffindbar sein
+        let t = od.pages().get(0).unwrap().text().unwrap().all();
+        let tail: String = t.chars().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
+        assert!(t.replace('\u{a0}', " ").contains("Eingefügter Text"), "{tail:?}");
+    }
+}
+
+#[cfg(test)]
+mod render_check {
+    /// Rendert die Datei aus SPEEDY_RENDER (Seite 1) als PNG daneben.
+    #[test]
+    #[ignore]
+    fn render_file() {
+        let f = std::env::var("SPEEDY_RENDER").unwrap();
+        super::init().unwrap();
+        let bytes = std::fs::read(&f).unwrap();
+        let d = super::load(&bytes, None).ok().unwrap();
+        super::render_page_dpi(&d, 0, 110.0).unwrap().save(format!("{f}.png")).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod reorder_tests {
+    use super::*;
+
+    fn make(n: usize, tag: &str) -> Vec<u8> {
+        init().unwrap();
+        let mut doc = pdfium().create_new_pdf().unwrap();
+        let font = doc.fonts_mut().helvetica();
+        for i in 0..n {
+            let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4()).unwrap();
+            page.objects_mut()
+                .create_text_object(PdfPoints::new(50.0), PdfPoints::new(700.0), format!("{tag}{i}"), font, PdfPoints::new(20.0))
+                .unwrap();
+        }
+        doc.save_to_bytes().unwrap()
+    }
+
+    fn texts(d: &Doc) -> Vec<String> {
+        d.pages().iter().map(|p| p.text().unwrap().all().trim().to_string()).collect()
+    }
+
+    #[test]
+    fn reorder_and_merge() {
+        let mut d = Document::open(Arc::new(make(4, "P")), None, None).ok().unwrap();
+        d.reorder(&[2, 0, 3, 1]).unwrap();
+        assert_eq!(texts(&d.doc), ["P2", "P0", "P3", "P1"]);
+        d.reorder(&[3, 2, 1, 0]).unwrap();
+        assert_eq!(texts(&d.doc), ["P1", "P3", "P0", "P2"]);
+
+        let dir = std::env::temp_dir().join("speedypdf-merge-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.pdf"), dir.join("b.pdf"));
+        std::fs::write(&a, make(2, "A")).unwrap();
+        std::fs::write(&b, make(3, "B")).unwrap();
+        let rd = |p: &PathBuf| (p.display().to_string(), std::fs::read(p).unwrap());
+        let merged = merge(&[rd(&b), rd(&a)]).unwrap();
+        let m = load(&merged, None).ok().unwrap();
+        assert_eq!(texts(&m), ["B0", "B1", "B2", "A0", "A1"]);
+    }
+}
