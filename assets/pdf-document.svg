@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Dateisymbol für PDF-Dateien: weißes Blatt; Speedy wird von tools/mkicon unten links aufgesetzt -->
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#f3f4f6"/>
+    </linearGradient>
+  </defs>
+  <!-- Schatten -->
+  <path d="M58 22 H164 L214 72 V242 H58 Z" fill="#000" fill-opacity=".10" transform="translate(3 4)"/>
+  <!-- Blatt mit Eselsohr -->
+  <path d="M58 22 H164 L214 72 V242 H58 Z" fill="url(#paper)" stroke="#9aa1ab" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M164 22 V72 H214" fill="#e6e8ec" stroke="#9aa1ab" stroke-width="5" stroke-linejoin="round"/>
+  <!-- PDF-Kennung -->
+  <text x="84" y="66" font-family="Arial" font-weight="bold" font-size="38" fill="#c62828">PDF</text>
+  <!-- angedeutete Textzeilen -->
+  <path d="M84 98 H188 M84 120 H188 M84 142 H170 M150 164 H188 M150 186 H180 M150 208 H188"
+        stroke="#c3c8cf" stroke-width="9" stroke-linecap="round"/>
+</svg>

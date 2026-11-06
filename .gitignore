@@ -10,3 +10,4 @@
 /android/keystore.properties
 /android/*.jks
 /android/app/src/main/jniLibs
+/thumbs/target

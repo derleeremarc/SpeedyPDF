@@ -7,6 +7,12 @@ $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches
 Write-Host "SpeedyPDF $version - Release-Build ..."
 cargo build --release
 if ($LASTEXITCODE -ne 0) { throw "cargo build fehlgeschlagen" }
+Write-Host "Vorschaubild-Erweiterung bauen ..."
+Push-Location thumbs
+cargo build --release
+$rc = $LASTEXITCODE
+Pop-Location
+if ($rc -ne 0) { throw "Build der Vorschaubild-DLL fehlgeschlagen" }
 
 $iscc = @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",

@@ -57,6 +57,40 @@ fn main() {
         render(&full, legacy).save_png(d.join("ic_launcher_round.png")).unwrap();
     }
 
+    // Windows-Dateisymbol für PDFs: weißes Blatt + Speedy als Plakette unten links
+    let doc_svg = std::fs::read_to_string(assets.join("pdf-document.svg")).expect("pdf-document.svg");
+    let doc = tree(&doc_svg);
+    // Plakette: nur Speedys Kopf (ohne roten Hintergrund), damit das Symbol dezent bleibt
+    // weiße Kontur um den Kopf, damit Speedy auch auf dunklem Hintergrund sichtbar ist
+    let outlined = inner.replacen(
+        r##"fill="#111317"/>"##,
+        r##"fill="#111317" stroke="#ffffff" stroke-width="18" stroke-linejoin="round" paint-order="stroke"/>"##,
+        1,
+    );
+    let cat_svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="44 30 448 448">{outlined}</svg>"#);
+    let cat = tree(&cat_svg);
+    let mut dir = ico::IconDir::new(ico::ResourceType::Icon);
+    for size in [16u32, 20, 24, 32, 40, 48, 64, 96, 128, 256] {
+        let mut page = render(&doc, size);
+        // kleine Größen: Plakette relativ größer, sonst ist Speedy nicht erkennbar
+        let f = if size <= 24 { 0.60 } else if size <= 48 { 0.52 } else { 0.46 };
+        let b = ((size as f32) * f).round() as u32;
+        let badge = render(&cat, b);
+        let x = 0;
+        let y = size as i32 - b as i32;
+        page.draw_pixmap(x, y, badge.as_ref(), &resvg::tiny_skia::PixmapPaint::default(), resvg::tiny_skia::Transform::identity(), None);
+        if size == 256 {
+            page.save_png(assets.join("pdf-document-256.png")).unwrap();
+        }
+        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+        for p in page.pixels() {
+            let c = p.demultiply();
+            rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+        }
+        dir.add_entry(ico::IconDirEntry::encode(&ico::IconImage::from_rgba_data(size, size, rgba)).unwrap());
+    }
+    dir.write(std::fs::File::create(assets.join("pdf-document.ico")).unwrap()).unwrap();
+
     // Play Store: 512×512, randlos (Google rundet selbst ab)
     let play_svg = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#c62828"/><g transform="translate(256 262) scale(0.80) translate(-256 -256)">{inner}</g></svg>"##
