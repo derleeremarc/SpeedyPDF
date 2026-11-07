@@ -5,6 +5,7 @@ pub mod app;
 pub mod export;
 pub mod i18n;
 pub mod items;
+pub mod office;
 pub mod pdf;
 pub mod platform;
 pub mod print;

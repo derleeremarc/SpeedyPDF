@@ -276,6 +276,8 @@ pub struct SpeedyApp {
     job: Option<Job>,
     password: Option<PasswordPrompt>,
     pw_dlg: Option<PwDlg>,
+    /// laufende Word-Umwandlungen
+    converting: usize,
     clip: Option<Clip>,
     about: bool,
 
@@ -368,6 +370,7 @@ impl SpeedyApp {
             job: None,
             password: None,
             pw_dlg: None,
+            converting: 0,
             clip: None,
             about: false,
             em_factor,
@@ -421,6 +424,54 @@ impl SpeedyApp {
             }
         }
         self.open_bytes(Arc::new(f.bytes), None, f.location.map(PathBuf::from), Some(f.name));
+    }
+
+    /// Ausgewählte Dateien öffnen: PDFs je in einem Tab, Bilder zusammen als eine neue PDF,
+    /// Word-Dokumente (Windows) werden im Hintergrund umgewandelt.
+    fn open_files(&mut self, files: Vec<Picked>) {
+        let mut images = Vec::new();
+        for f in files {
+            if f.bytes.starts_with(b"%PDF") {
+                self.open_picked(f);
+            } else if pdf::is_image(&f.name, &f.bytes) {
+                images.push(f);
+            } else if crate::office::is_office(&f.name) {
+                self.converting += 1;
+                self.status = format!("{} {} …", f.name, t("wird in PDF umgewandelt", "is being converted to PDF"));
+                crate::office::start(f.name, f.bytes);
+            } else {
+                self.open_picked(f);
+            }
+        }
+        if images.is_empty() {
+            return;
+        }
+        let first = images[0].name.clone();
+        let stem = first.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(first);
+        let n = images.len();
+        let list: Vec<(String, Vec<u8>)> = images.into_iter().map(|f| (f.name, f.bytes)).collect();
+        match pdf::images_to_pdf(&list) {
+            Ok(bytes) => {
+                let what = if n == 1 { t("1 Bild", "1 image").to_string() } else { format!("{n} {}", t("Bilder", "images")) };
+                self.open_converted(bytes, format!("{stem}.pdf"), format!("{what} {}", t("in PDF umgewandelt – noch nicht gespeichert", "converted to PDF – not saved yet")));
+            }
+            Err(e) => self.error = Some(format!("{}\n{e}", t("Die Bilder konnten nicht umgewandelt werden:", "The images could not be converted:"))),
+        }
+    }
+
+    /// Umgewandelte PDF als neuen, noch ungespeicherten Tab öffnen.
+    fn open_converted(&mut self, bytes: Vec<u8>, name: String, status: String) {
+        self.open_bytes(Arc::new(bytes), None, None, Some(name));
+        if self.doc.is_some() && self.password.is_none() {
+            self.dirty = true;
+            self.status = status;
+        }
+    }
+
+    /// Dateiauswahl „In PDF umwandeln“ (Bilder, unter Windows auch Word).
+    pub(super) fn dialog_convert(&mut self) {
+        let dir = self.doc_dir();
+        platform::pick(Purpose::Convert, true, dir.as_deref());
     }
 
     // -----------------------------------------------------------------------
@@ -835,12 +886,7 @@ impl SpeedyApp {
         for ev in platform::poll() {
             match ev {
                 PlatformEvent::Picked { purpose, files } => match purpose {
-                    Purpose::Open => {
-                        // jede Datei in einem eigenen Tab
-                        for f in files {
-                            self.open_picked(f);
-                        }
-                    }
+                    Purpose::Open | Purpose::Convert => self.open_files(files),
                     Purpose::MergeAdd => {
                         let entries = files.into_iter().map(|file| MergeEntry { file, include: true, from_tab: false });
                         if let Some(m) = &mut self.merge {
@@ -868,9 +914,16 @@ impl SpeedyApp {
                 },
                 PlatformEvent::Saved { location, name } => self.mark_saved(location, name),
                 PlatformEvent::Message(m) => self.error = Some(m),
+                PlatformEvent::Converted { name, source, result } => {
+                    self.converting = self.converting.saturating_sub(1);
+                    match result {
+                        Ok(bytes) => self.open_converted(bytes, name, format!("{source} {}", t("in PDF umgewandelt – noch nicht gespeichert", "converted to PDF – not saved yet"))),
+                        Err(e) => self.error = Some(format!("{source}\n{e}")),
+                    }
+                }
                 PlatformEvent::Focus => CTX.with(|c| {
                     if let Some(ctx) = c.borrow().as_ref() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        // Wiederherstellen erledigt `winsys::bring_to_front` (behält „maximiert“ bei)
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
                 }),

@@ -77,6 +77,28 @@ icon!(IC_CHECK, "\u{E73E}", "\u{E5CA}");
 icon!(IC_LOCK, "\u{E72E}", "\u{E897}");
 icon!(IC_UNLOCK, "\u{E785}", "\u{E898}");
 icon!(IC_SEND, "\u{E8A7}", "\u{E89E}");
+icon!(IC_CONVERT, "\u{EA90}", "\u{E415}");
+
+/// Beschriftung „In PDF umwandeln“ (Android: nur Bilder).
+fn convert_label(menu: bool) -> &'static str {
+    match (platform::TOUCH, menu) {
+        (true, false) => t("Bilder in PDF", "Images to PDF"),
+        (true, true) => t("Bilder in PDF umwandeln …", "Convert images to PDF …"),
+        (false, false) => t("In PDF umwandeln", "Convert to PDF"),
+        (false, true) => t("In PDF umwandeln …", "Convert to PDF …"),
+    }
+}
+
+fn convert_tip() -> &'static str {
+    if platform::TOUCH {
+        t("Fotos oder Bilder zu einer PDF zusammenfassen", "Combine photos or images into one PDF")
+    } else {
+        t(
+            "Bilder zu einer PDF zusammenfassen oder Word-Dokumente umwandeln (Word-Dokumente benötigen Microsoft Word oder LibreOffice)",
+            "Combine images into one PDF or convert Word documents (Word documents need Microsoft Word or LibreOffice)",
+        )
+    }
+}
 
 fn icon_family() -> FontFamily {
     FontFamily::Name("icons".into())
@@ -381,13 +403,30 @@ impl SpeedyApp {
             return;
         }
         let is_pdf = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+        let name = |p: &PathBuf| p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let is_office = |p: &PathBuf| crate::office::is_office(&name(p));
         let pdfs: Vec<PathBuf> = files.iter().filter(|p| is_pdf(p)).cloned().collect();
-        if !pdfs.is_empty() {
+        // Word-Dokumente werden umgewandelt; Bilder nur, wenn kein Dokument offen ist –
+        // sonst werden sie wie bisher auf die Seite gelegt.
+        let convert: Vec<PathBuf> = files
+            .iter()
+            .filter(|p| !is_pdf(p) && (is_office(p) || (self.doc.is_none() && pdfs.is_empty())))
+            .cloned()
+            .collect();
+        for p in &pdfs {
             // Jede PDF in einem eigenen Tab
-            for p in &pdfs {
-                self.open_path(p);
+            self.open_path(p);
+        }
+        if !convert.is_empty() {
+            let mut picked = Vec::new();
+            for p in &convert {
+                match std::fs::read(p) {
+                    Ok(bytes) => picked.push(platform::Picked { name: name(p), location: None, bytes }),
+                    Err(e) => self.error = Some(format!("{}\n{e}", p.display())),
+                }
             }
-        } else if self.doc.is_some() {
+            self.open_files(picked);
+        } else if pdfs.is_empty() && self.doc.is_some() {
             for p in files {
                 self.insert_image_file(&p, None);
             }
@@ -747,6 +786,7 @@ impl SpeedyApp {
                         for (i, (name, dirty)) in infos.iter().enumerate() {
                             let active = i == self.active;
                             let fg = if active { Color32::WHITE } else { MUTED };
+                            let mut x_rect = Rect::NOTHING;
                             let inner = Frame::new()
                                 .fill(if active { DESK } else { Color32::TRANSPARENT })
                                 .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 })
@@ -765,8 +805,11 @@ impl SpeedyApp {
                                             let col = if active { Color32::from_rgb(255, 150, 150) } else { RED };
                                             ui.painter().circle_filled(r.center(), 3.5, col);
                                         }
-                                        let x = Button::new(il_c(IC_CLOSE, "", fg)).frame(false).min_size(vec2(22.0, 22.0));
-                                        if ui.add(x).on_hover_text(t("Tab schließen (Strg+W)", "Close tab (Ctrl+W)")).clicked() {
+                                        let xs = if platform::TOUCH { 30.0 } else { 22.0 };
+                                        let x = Button::new(il_c(IC_CLOSE, "", fg)).frame(false).min_size(vec2(xs, xs));
+                                        let xr = ui.add(x).on_hover_text(t("Tab schließen (Strg+W)", "Close tab (Ctrl+W)"));
+                                        x_rect = xr.rect;
+                                        if xr.clicked() {
                                             close = Some(i);
                                         }
                                     });
@@ -782,7 +825,13 @@ impl SpeedyApp {
                             }
                             let resp = ui.interact(r, Id::unique(("tab", i)), Sense::click());
                             if resp.clicked() {
-                                switch = Some(i);
+                                // Die Tab-Fläche liegt über dem „x“ – ein Klick darauf schließt den Tab.
+                                let on_x = resp.interact_pointer_pos().is_some_and(|p| x_rect.expand(4.0).contains(p));
+                                if on_x {
+                                    close = Some(i);
+                                } else {
+                                    switch = Some(i);
+                                }
                             }
                             if resp.middle_clicked() {
                                 close = Some(i);
@@ -1035,6 +1084,10 @@ impl SpeedyApp {
             ui.close();
             self.open_merge_dialog();
         }
+        if ui.button(il(IC_CONVERT, convert_label(true))).on_hover_text(convert_tip()).clicked() {
+            ui.close();
+            self.dialog_convert();
+        }
         ui.add_enabled_ui(has_doc, |ui| {
             if ui.button(il(IC_EXPORT, t("Als Bilder exportieren …", "Export as images …"))).clicked() {
                 ui.close();
@@ -1244,7 +1297,7 @@ impl SpeedyApp {
                     if !self.status.is_empty() {
                         ui.add(egui::Label::new(RichText::new(&self.status).color(MUTED).size(12.0)).truncate());
                     }
-                    if self.job.is_some() {
+                    if self.job.is_some() || self.converting > 0 {
                         ui.spinner();
                     }
                     // Rest der Breite: Dateiname und Hinweis (wird bei Platzmangel gekürzt)
@@ -1811,10 +1864,9 @@ impl SpeedyApp {
             ui.add_space(22.0);
             let narrow = ui.available_width() < 480.0;
             let primary = Button::new(il_c(IC_OPEN, t("PDF öffnen", "Open PDF"), Color32::WHITE)).fill(RED).min_size(vec2(220.0, 46.0));
-            let secondary = Button::new(il(IC_MERGE, t("PDFs zusammenfügen", "Merge PDFs")))
-                .fill(Color32::WHITE)
-                .stroke(Stroke::new(1.0, LINE))
-                .min_size(vec2(220.0, 46.0));
+            let outline = |b: Button<'static>| b.fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).min_size(vec2(220.0, 46.0));
+            let secondary = outline(Button::new(il(IC_MERGE, t("PDFs zusammenfügen", "Merge PDFs"))));
+            let third = outline(Button::new(il(IC_CONVERT, convert_label(false))));
             if narrow {
                 if ui.add(primary).clicked() {
                     self.dialog_open();
@@ -1823,9 +1875,13 @@ impl SpeedyApp {
                 if ui.add(secondary).clicked() {
                     self.open_merge_dialog();
                 }
+                ui.add_space(8.0);
+                if ui.add(third).clicked() {
+                    self.dialog_convert();
+                }
             } else {
                 ui.horizontal(|ui| {
-                    let w = 220.0 + 12.0 + 220.0;
+                    let w = 3.0 * 220.0 + 2.0 * 12.0;
                     ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                     if ui.add(primary).clicked() {
                         self.dialog_open();
@@ -1833,6 +1889,10 @@ impl SpeedyApp {
                     ui.add_space(6.0);
                     if ui.add(secondary).clicked() {
                         self.open_merge_dialog();
+                    }
+                    ui.add_space(6.0);
+                    if ui.add(third).on_hover_text(convert_tip()).clicked() {
+                        self.dialog_convert();
                     }
                 });
             }

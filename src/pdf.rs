@@ -386,6 +386,79 @@ pub fn merge(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
 }
 
 // ---------------------------------------------------------------------------
+// Bilder → PDF
+
+/// Dateiendungen, die als Bild in eine PDF umgewandelt werden können.
+pub const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "bmp", "gif", "webp", "tif", "tiff"];
+
+/// Ist das (nach Name oder Inhalt) ein Bild?
+pub fn is_image(name: &str, bytes: &[u8]) -> bool {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    IMAGE_EXTS.contains(&ext.as_str()) || (!bytes.starts_with(b"%PDF") && image::guess_format(bytes).is_ok())
+}
+
+/// Bilder zu einer PDF zusammenfügen: je Bild eine A4-Seite (hoch oder quer, je nach Bild),
+/// das Bild eingepasst und zentriert. JPEGs werden unverändert übernommen (klein, verlustfrei),
+/// die EXIF-Drehung von Handyfotos wird berücksichtigt.
+pub fn images_to_pdf(images: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    use image::metadata::Orientation as O;
+    use image::ImageDecoder;
+    let mut doc = pdfium().create_new_pdf().map_err(|e| format!("{e:?}"))?;
+    for (name, bytes) in images {
+        let fail = |e: String| format!("{name}: {e}");
+        let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| fail(e.to_string()))?;
+        let is_jpeg = reader.format() == Some(image::ImageFormat::Jpeg);
+        let mut dec = reader.into_decoder().map_err(|e| fail(e.to_string()))?;
+        let orient = dec.orientation().unwrap_or(O::NoTransforms);
+        let (sw, sh) = dec.dimensions();
+        // (s, t) = Lage im angezeigten Bild aus (u, v) im gespeicherten Bild, je als Einheitsquadrat (v nach oben):
+        // s = su·u + sv·v + s0, t = tu·u + tv·v + t0
+        let (su, sv, s0, tu, tv, t0, swap) = if is_jpeg {
+            match orient {
+                O::NoTransforms => (1., 0., 0., 0., 1., 0., false),
+                O::FlipHorizontal => (-1., 0., 1., 0., 1., 0., false),
+                O::Rotate180 => (-1., 0., 1., 0., -1., 1., false),
+                O::FlipVertical => (1., 0., 0., 0., -1., 1., false),
+                O::Rotate90 => (0., 1., 0., -1., 0., 1., true),
+                O::Rotate270 => (0., -1., 1., 1., 0., 0., true),
+                O::Rotate90FlipH => (0., -1., 1., -1., 0., 1., true),
+                O::Rotate270FlipH => (0., 1., 0., 1., 0., 0., true),
+            }
+        } else {
+            (1., 0., 0., 0., 1., 0., false)
+        };
+        let (obj, w, h) = if is_jpeg {
+            let obj = PdfPageImageObject::new_from_jpeg_reader(&doc, std::io::Cursor::new(bytes.clone())).map_err(|e| fail(format!("{e:?}")))?;
+            let (w, h) = if swap { (sh, sw) } else { (sw, sh) };
+            (obj, w as f32, h as f32)
+        } else {
+            let mut img = image::DynamicImage::from_decoder(dec).map_err(|e| fail(e.to_string()))?;
+            img.apply_orientation(orient);
+            let (w, h) = (img.width() as f32, img.height() as f32);
+            let obj = PdfPageImageObject::new(&doc, &img).map_err(|e| fail(format!("{e:?}")))?;
+            (obj, w, h)
+        };
+        // A4 in der Ausrichtung des Bildes
+        let (pw, ph) = if w > h { (841.89, 595.28) } else { (595.28, 841.89) };
+        let k = (pw / w).min(ph / h);
+        let (dw, dh) = (w * k, h * k);
+        let (x0, y0) = ((pw - dw) / 2.0, (ph - dh) / 2.0);
+        let idx = doc.pages().len();
+        let mut page = doc
+            .pages_mut()
+            .create_page_at_index(PdfPagePaperSize::Custom(PdfPoints::new(pw), PdfPoints::new(ph)), idx)
+            .map_err(|e| fail(format!("{e:?}")))?;
+        let mut obj = page.objects_mut().add_image_object(obj).map_err(|e| fail(format!("{e:?}")))?;
+        // x = a·u + c·v + e, y = b·u + d·v + f
+        obj.transform(dw * su, dh * tu, dw * sv, dh * tv, x0 + dw * s0, y0 + dh * t0).map_err(|e| fail(format!("{e:?}")))?;
+    }
+    if doc.pages().is_empty() {
+        return Err(crate::i18n::t("Keine Bilder ausgewählt.", "No images selected.").into());
+    }
+    doc.save_to_bytes().map_err(|e| format!("{e:?}"))
+}
+
+// ---------------------------------------------------------------------------
 // Passwortschutz
 
 /// Ist die PDF verschlüsselt (Öffnungs- oder nur Berechtigungspasswort)?
@@ -787,6 +860,64 @@ mod reorder_tests {
             e.set_password(Some("test".into())).unwrap();
             e.bytes.to_vec()
         }).unwrap();
+    }
+
+    /// JPEG mit EXIF-Ausrichtung `orient` (TIFF-Block von Hand in ein APP1-Segment gesetzt).
+    fn jpeg_with_orientation(img: &image::RgbImage, orient: u16) -> Vec<u8> {
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 95).encode_image(img).unwrap();
+        let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+        tiff.extend_from_slice(&1u16.to_le_bytes()); // 1 Eintrag
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation
+        tiff.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&orient.to_le_bytes());
+        tiff.extend_from_slice(&[0, 0]);
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // kein weiteres IFD
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&tiff);
+        let mut out = jpg[..2].to_vec(); // SOI
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&jpg[2..]);
+        out
+    }
+
+    #[test]
+    fn images_to_pdf_pages() {
+        init().unwrap();
+        // Querformat 400×200: links rot, rechts blau; EXIF 6 = 90° im Uhrzeigersinn anzeigen
+        let img = image::RgbImage::from_fn(400, 200, |x, _| if x < 200 { image::Rgb([220, 0, 0]) } else { image::Rgb([0, 0, 220]) });
+        let rotated = jpeg_with_orientation(&img, 6);
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(300, 100, image::Rgb([0, 160, 0]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let plain = jpeg_with_orientation(&img, 1);
+        let bytes = images_to_pdf(&[("foto.jpg".into(), rotated), ("grafik.png".into(), png), ("quer.jpg".into(), plain)]).unwrap();
+        std::fs::write(std::env::temp_dir().join("speedypdf-images.pdf"), &bytes).unwrap();
+        let doc = load(&bytes, None).ok().unwrap();
+        assert_eq!(doc.pages().len(), 3);
+        let px = |page: usize, fx: f32, fy: f32| {
+            let im = render_page_dpi(&doc, page, 30.0).unwrap();
+            let p = im.get_pixel((fx * im.width() as f32) as u32, (fy * im.height() as f32) as u32);
+            [p[0], p[1], p[2]]
+        };
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| (*x as i32 - y as i32).abs() < 40);
+        // Seite 1: hochkant (gedreht) – rot oben, blau unten
+        let s0 = doc.pages().get(0).unwrap();
+        assert!(s0.height().value > s0.width().value);
+        assert!(near(px(0, 0.5, 0.3), [220, 0, 0]), "{:?}", px(0, 0.5, 0.3));
+        assert!(near(px(0, 0.5, 0.7), [0, 0, 220]), "{:?}", px(0, 0.5, 0.7));
+        // Seite 2: PNG quer, grün in der Mitte, oben/unten weiß (eingepasst)
+        let s1 = doc.pages().get(1).unwrap();
+        assert!(s1.width().value > s1.height().value);
+        assert!(near(px(1, 0.5, 0.5), [0, 160, 0]));
+        assert!(near(px(1, 0.5, 0.05), [255, 255, 255]));
+        // Seite 3: JPEG ohne Drehung – rot links, blau rechts
+        assert!(near(px(2, 0.25, 0.5), [220, 0, 0]));
+        assert!(near(px(2, 0.75, 0.5), [0, 0, 220]));
     }
 }
 

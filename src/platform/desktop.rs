@@ -17,12 +17,23 @@ fn read_picked(p: &Path) -> Result<Picked, String> {
 
 /// Datei(en) auswählen; das Ergebnis kommt als [`Event::Picked`].
 pub fn pick(purpose: Purpose, multiple: bool, start_dir: Option<&Path>) {
-    let images = purpose == Purpose::InsertImage;
+    let images = crate::pdf::IMAGE_EXTS;
+    let office = crate::office::OFFICE_EXTS;
+    let convertible: Vec<&str> = images.iter().chain(office).copied().collect();
     let mut dlg = rfd::FileDialog::new();
-    dlg = if images {
-        dlg.add_filter(t("Bilder", "Images"), &["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff"])
-    } else {
-        dlg.add_filter(t("PDF-Dokumente", "PDF documents"), &["pdf"]).add_filter(t("Alle Dateien", "All files"), &["*"])
+    dlg = match purpose {
+        Purpose::InsertImage => dlg.add_filter(t("Bilder", "Images"), images),
+        Purpose::Convert => dlg
+            .add_filter(t("Bilder und Word-Dokumente", "Images and Word documents"), &convertible)
+            .add_filter(t("Bilder", "Images"), images)
+            .add_filter(t("Word-Dokumente", "Word documents"), office),
+        Purpose::Open => {
+            let all: Vec<&str> = std::iter::once("pdf").chain(convertible.iter().copied()).collect();
+            dlg.add_filter(t("PDF, Bilder und Word-Dokumente", "PDF, images and Word documents"), &all)
+                .add_filter(t("PDF-Dokumente", "PDF documents"), &["pdf"])
+                .add_filter(t("Alle Dateien", "All files"), &["*"])
+        }
+        _ => dlg.add_filter(t("PDF-Dokumente", "PDF documents"), &["pdf"]).add_filter(t("Alle Dateien", "All files"), &["*"]),
     };
     if let Some(d) = start_dir {
         dlg = dlg.set_directory(d);
@@ -247,6 +258,9 @@ pub mod single_instance {
                 for line in lines.filter(|l| !l.trim().is_empty()) {
                     super::open_path(std::path::Path::new(line.trim()), Purpose::Open);
                 }
+                // sofort nach vorne holen – auch wenn das Fenster minimiert ist
+                #[cfg(windows)]
+                crate::winsys::bring_to_front();
                 push(Event::Focus);
             }
         });

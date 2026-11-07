@@ -24,6 +24,8 @@ pub enum Purpose {
     InsertPdf(usize),
     MergeAdd,
     InsertImage,
+    /// Bilder (und unter Windows Word-Dokumente) in eine PDF umwandeln
+    Convert,
 }
 
 impl Purpose {
@@ -32,6 +34,7 @@ impl Purpose {
             Purpose::Open => 1,
             Purpose::MergeAdd => 2,
             Purpose::InsertImage => 3,
+            Purpose::Convert => 4,
             Purpose::InsertPdf(at) => 1000 + at as i32,
         }
     }
@@ -39,6 +42,7 @@ impl Purpose {
         match c {
             2 => Purpose::MergeAdd,
             3 => Purpose::InsertImage,
+            4 => Purpose::Convert,
             c if c >= 1000 => Purpose::InsertPdf((c - 1000) as usize),
             _ => Purpose::Open,
         }
@@ -63,6 +67,8 @@ pub enum Event {
     Message(String),
     /// Fenster in den Vordergrund holen (zweiter Programmstart)
     Focus,
+    /// Word-Dokument umgewandelt (`name`: Name der neuen PDF, `source`: Originaldatei)
+    Converted { name: String, source: String, result: Result<Vec<u8>, String> },
 }
 
 fn queue() -> &'static Mutex<VecDeque<Event>> {

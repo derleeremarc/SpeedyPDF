@@ -181,15 +181,21 @@ public class MainActivity extends NativeActivity {
     /** „Öffnen mit SpeedyPDF“ aus anderen Apps. */
     private void handleViewIntent(Intent intent) {
         if (intent == null) return;
-        Uri uri = null;
+        final java.util.List<Uri> uris = new java.util.ArrayList<>();
         if (Intent.ACTION_VIEW.equals(intent.getAction())) {
-            uri = intent.getData();
+            if (intent.getData() != null) uris.add(intent.getData());
         } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
-            uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            Uri u = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (u != null) uris.add(u);
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+            java.util.ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (list != null) uris.addAll(list);
         }
-        if (uri == null) return;
-        final Uri u = uri;
-        new Thread(() -> deliver(1, 0, 1, u)).start();
+        if (uris.isEmpty()) return;
+        // geteilte Bilder werden zu einer PDF zusammengefasst (Purpose::Open erkennt sie)
+        new Thread(() -> {
+            for (int k = 0; k < uris.size(); k++) deliver(1, k, uris.size(), uris.get(k));
+        }).start();
         intent.setAction(null);
     }
 
@@ -200,7 +206,12 @@ public class MainActivity extends NativeActivity {
         runOnUiThread(() -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType(mime);
+            if (mime.contains("|")) {
+                i.setType("*/*");
+                i.putExtra(Intent.EXTRA_MIME_TYPES, mime.split("[|]"));
+            } else {
+                i.setType(mime);
+            }
             i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
             try {
                 startActivityForResult(i, purpose);

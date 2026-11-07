@@ -59,10 +59,44 @@ mod imp {
             .or_else(|| reg_string(HKEY_CURRENT_USER, &format!("{BASE}UserChoice"), "ProgId"));
         prog.map(|p| p.eq_ignore_ascii_case(super::PROG_ID)).unwrap_or(false)
     }
+
+    /// Hauptfenster dieses Prozesses nach vorne holen. Ein minimiertes Fenster wird
+    /// wiederhergestellt – war es vorher maximiert, kommt es maximiert zurück.
+    /// Direkt über Win32, weil ein minimiertes egui-Fenster keine Bilder zeichnet und
+    /// eigene Befehle daher erst nach dem Wiederherstellen ausführen würde.
+    pub fn bring_to_front() {
+        use windows::core::BOOL;
+        use windows::Win32::Foundation::{HWND, LPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+
+        unsafe extern "system" fn find(hwnd: HWND, lp: LPARAM) -> BOOL {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+            let owner = unsafe { GetWindow(hwnd, GW_OWNER) }.unwrap_or_default();
+            if pid == std::process::id() && visible && owner.is_invalid() {
+                unsafe { *(lp.0 as *mut HWND) = hwnd };
+                return BOOL(0); // gefunden – Suche beenden
+            }
+            BOOL(1)
+        }
+
+        let mut found = HWND::default();
+        unsafe {
+            let _ = EnumWindows(Some(find), LPARAM(&mut found as *mut HWND as isize));
+            if found.is_invalid() {
+                return;
+            }
+            if IsIconic(found).as_bool() {
+                let _ = ShowWindow(found, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(found);
+        }
+    }
 }
 
 #[cfg(windows)]
-pub use imp::{is_default, open_default_settings};
+pub use imp::{bring_to_front, is_default, open_default_settings};
 
 #[cfg(not(windows))]
 pub fn open_default_settings() {}
@@ -72,3 +106,5 @@ pub fn is_default() -> bool {
 }
 #[cfg(not(windows))]
 pub fn shell_open(_: &str) {}
+#[cfg(not(windows))]
+pub fn bring_to_front() {}

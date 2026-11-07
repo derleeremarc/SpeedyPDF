@@ -43,7 +43,12 @@ fn with_activity<R>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result
 }
 
 pub fn pick(purpose: Purpose, multiple: bool, _start_dir: Option<&Path>) {
-    let mime = if purpose == Purpose::InsertImage { "image/*" } else { "application/pdf" };
+    // mehrere Typen mit „|“ getrennt (MainActivity setzt dann EXTRA_MIME_TYPES)
+    let mime = match purpose {
+        Purpose::InsertImage | Purpose::Convert => "image/*",
+        Purpose::Open => "application/pdf|image/*",
+        _ => "application/pdf",
+    };
     with_activity(|env, act| {
         let m = env.new_string(mime)?;
         env.call_method(
