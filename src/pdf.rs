@@ -693,7 +693,12 @@ mod render_check {
         let f = std::env::var("SPEEDY_RENDER").unwrap();
         super::init().unwrap();
         let bytes = std::fs::read(&f).unwrap();
-        let d = super::load(&bytes, None).ok().unwrap();
+        let pw = std::env::var("SPEEDY_PASSWORD").ok();
+        let d = match super::load(&bytes, pw.as_deref()) {
+            Ok(d) => d,
+            Err(super::LoadError::NeedsPassword) => panic!("Passwort falsch oder fehlt"),
+            Err(super::LoadError::Other(e)) => panic!("{e}"),
+        };
         super::render_page_dpi(&d, 0, 110.0).unwrap().save(format!("{f}.png")).unwrap();
     }
 }

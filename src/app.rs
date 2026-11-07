@@ -294,6 +294,9 @@ pub struct SpeedyApp {
     /// Android: Bildschirmtastatur ist eingeblendet
     #[allow(dead_code)]
     keyboard_shown: bool,
+    /// Android: Tastatur ist im Passwortmodus
+    #[allow(dead_code)]
+    keyboard_password: bool,
 
     /// Tabs: `None` = der aktive Tab (sein Zustand liegt direkt in `self`)
     tabs: Vec<Option<TabState>>,
@@ -375,6 +378,7 @@ impl SpeedyApp {
             merge: None,
             discard_prompt: None,
             keyboard_shown: false,
+            keyboard_password: false,
             tabs: vec![None],
             active: 0,
             toolbar_need: 0.0,

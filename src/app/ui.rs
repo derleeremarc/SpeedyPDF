@@ -108,6 +108,13 @@ fn icon_btn(ui: &mut Ui, icon: &str, tip: &str) -> egui::Response {
     ui.add(Button::new(il(icon, "")).min_size(vec2(32.0, 30.0))).on_hover_text(tip)
 }
 
+/// Dialog, der bei eingeblendeter Bildschirmtastatur über ihr zentriert wird.
+fn modal(ctx: &egui::Context, id: Id) -> egui::Modal {
+    let [.., ime] = platform::insets_px();
+    let lift = ime as f32 / ctx.pixels_per_point() / 2.0;
+    egui::Modal::new(id).area(egui::Modal::default_area(id).anchor(Align2::CENTER_CENTER, vec2(0.0, -lift)))
+}
+
 fn heading(text: &str) -> RichText {
     RichText::new(text).family(FontFamily::Name("strong".into())).size(17.0).color(INK)
 }
@@ -271,9 +278,12 @@ impl eframe::App for SpeedyApp {
             // Antippen bei aktivem Textfeld holt die Tastatur zurück
             // (falls sie zwischendurch mit „Zurück“ geschlossen wurde).
             let tapped = want && ctx.input(|i| i.pointer.any_released());
-            if want != self.keyboard_shown || tapped {
+            // In Passwortdialogen nur Passwortfelder → Tastatur im Passwortmodus
+            let pw = self.password.is_some() || self.pw_dlg.is_some();
+            if want != self.keyboard_shown || tapped || (want && pw != self.keyboard_password) {
                 self.keyboard_shown = want;
-                platform::show_keyboard(want);
+                self.keyboard_password = pw;
+                platform::show_keyboard(want, pw);
             }
             // winit würde die Tastatur sonst zusätzlich selbst ein-/ausblenden und
             // sich mit der Java-Brücke ins Gehege kommen.
@@ -1825,7 +1835,7 @@ impl SpeedyApp {
     fn dialogs(&mut self, ctx: &egui::Context) {
         if let Some(e) = self.error.clone() {
             let mut close = false;
-            egui::Modal::new(Id::unique("error")).show(ctx, |ui| {
+            modal(ctx, Id::unique("error")).show(ctx, |ui| {
                 ui.set_max_width(fit_width(ui, 440.0));
                 ui.label(heading(t("Das hat nicht geklappt", "That didn't work")));
                 ui.add_space(6.0);
@@ -1847,7 +1857,7 @@ impl SpeedyApp {
         if self.password.is_some() {
             let mut submit = false;
             let mut cancel = false;
-            egui::Modal::new(Id::unique("pw")).show(ctx, |ui| {
+            modal(ctx, Id::unique("pw")).show(ctx, |ui| {
                 ui.set_width(fit_width(ui, 320.0));
                 let pw = self.password.as_mut().unwrap();
                 ui.label(heading(t("Passwort eingeben", "Enter password")));
@@ -1888,7 +1898,7 @@ impl SpeedyApp {
             let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(1);
             let mut go = false;
             let mut cancel = false;
-            egui::Modal::new(Id::unique("export")).show(ctx, |ui| {
+            modal(ctx, Id::unique("export")).show(ctx, |ui| {
                 ui.set_width(fit_width(ui, 360.0));
                 let d = self.export_dlg.as_mut().unwrap();
                 ui.label(heading(t("Als Bilder exportieren", "Export as images")));
@@ -1950,7 +1960,7 @@ impl SpeedyApp {
 
         if self.discard_prompt.is_some() {
             let mut choice = None;
-            egui::Modal::new(Id::unique("discard")).show(ctx, |ui| {
+            modal(ctx, Id::unique("discard")).show(ctx, |ui| {
                 ui.set_width(fit_width(ui, 360.0));
                 ui.label(heading(t("Ungespeicherte Änderungen", "Unsaved changes")));
                 ui.label(RichText::new(t(
@@ -1980,7 +1990,7 @@ impl SpeedyApp {
         }
 
         if self.about {
-            egui::Modal::new(Id::unique("about")).show(ctx, |ui| {
+            modal(ctx, Id::unique("about")).show(ctx, |ui| {
                 ui.set_width(fit_width(ui, 380.0));
                 ui.vertical_centered(|ui| {
                     if let Some(tex) = &self.logo {
@@ -2028,7 +2038,7 @@ impl SpeedyApp {
         let locked = doc.encrypted;
         let mut action: Option<Option<String>> = None;
         let mut cancel = false;
-        egui::Modal::new(Id::unique("pwdlg")).show(ctx, |ui| {
+        modal(ctx, Id::unique("pwdlg")).show(ctx, |ui| {
             ui.set_width(fit_width(ui, 380.0));
             let d = self.pw_dlg.as_mut().unwrap();
             ui.label(heading(t("Passwortschutz", "Password protection")));
@@ -2060,15 +2070,18 @@ impl SpeedyApp {
             let can_set = !d.new.is_empty() && d.new == d.repeat;
             ui.add_space(6.0);
             ui.label(RichText::new(t("Die Änderung wird beim Speichern in die Datei übernommen.", "The change is written to the file when you save.")).color(MUTED).size(12.0));
+            if locked {
+                ui.add_space(8.0);
+                if ui.button(il(IC_UNLOCK, t("Schutz entfernen", "Remove protection"))).clicked() {
+                    action = Some(None);
+                }
+            }
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if locked { t("Passwort ändern", "Change password") } else { t("Passwort setzen", "Set password") };
                 let b = Button::new(il_c(IC_LOCK, label, Color32::WHITE)).fill(if can_set { RED } else { MUTED }).min_size(vec2(140.0, 30.0));
                 if ui.add_enabled(can_set, b).clicked() || (can_set && ui.input(|i| i.key_pressed(Key::Enter))) {
                     action = Some(Some(d.new.clone()));
-                }
-                if locked && ui.button(il(IC_UNLOCK, t("Schutz entfernen", "Remove protection"))).clicked() {
-                    action = Some(None);
                 }
                 if ui.button(t("Abbrechen", "Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                     cancel = true;
@@ -2085,7 +2098,7 @@ impl SpeedyApp {
 
     fn merge_dialog(&mut self, ctx: &egui::Context) {
         let mut action: Option<&str> = None;
-        egui::Modal::new(Id::unique("merge")).show(ctx, |ui| {
+        modal(ctx, Id::unique("merge")).show(ctx, |ui| {
             ui.set_width(fit_width(ui, 500.0));
             ui.label(heading(t("PDFs zusammenfügen", "Merge PDFs")));
             ui.label(

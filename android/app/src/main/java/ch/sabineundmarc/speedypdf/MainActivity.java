@@ -67,6 +67,9 @@ public class MainActivity extends NativeActivity {
      * daher könnte Gboard sonst nur einfache Tastencodes senden (keine Umlaute).
      */
     private static class KeyboardView extends View {
+        /** Passwortfeld: keine Vorschläge, nichts lernen */
+        boolean password;
+
         KeyboardView(Context c) {
             super(c);
             setFocusable(true);
@@ -80,9 +83,15 @@ public class MainActivity extends NativeActivity {
 
         @Override
         public InputConnection onCreateInputConnection(EditorInfo out) {
-            out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                    | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
-            out.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+            if (password) {
+                out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+                out.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN
+                        | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+            } else {
+                out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                        | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
+                out.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+            }
             return new BaseInputConnection(this, false) {
                 private String composing = "";
 
@@ -317,10 +326,11 @@ public class MainActivity extends NativeActivity {
     // ------------------------------------------------------------------
     // Tastatur
 
-    public void showKeyboard(boolean show) {
+    public void showKeyboard(boolean show, boolean password) {
         runOnUiThread(() -> {
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (show) {
+                keyboardView.password = password;
                 keyboardView.requestFocus();
                 imm.restartInput(keyboardView);
                 imm.showSoftInput(keyboardView, 0);

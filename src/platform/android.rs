@@ -131,9 +131,10 @@ pub fn clipboard_image() -> Option<egui::ColorImage> {
     None
 }
 
-pub fn show_keyboard(show: bool) {
+/// `password`: Passwortfeld – Tastatur ohne Vorschläge und ohne Lernen.
+pub fn show_keyboard(show: bool, password: bool) {
     with_activity(|env, act| {
-        env.call_method(act, "showKeyboard", "(Z)V", &[JValue::Bool(show as jboolean)])?;
+        env.call_method(act, "showKeyboard", "(ZZ)V", &[JValue::Bool(show as jboolean), JValue::Bool(password as jboolean)])?;
         Ok(())
     });
 }
