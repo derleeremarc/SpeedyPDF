@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://speedypdf.sabineundmarc.ch/sitemap.xml

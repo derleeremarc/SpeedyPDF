@@ -386,6 +386,74 @@ pub fn merge(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
 }
 
 // ---------------------------------------------------------------------------
+// Passwortschutz
+
+/// Ist die PDF verschlüsselt (Öffnungs- oder nur Berechtigungspasswort)?
+pub fn is_encrypted(doc: &Doc) -> bool {
+    // Revision 5/6 (AES-256) kennt pdfium-render nicht und meldet dafür einen Fehler.
+    !matches!(doc.permissions().security_handler_revision(), Ok(PdfSecurityHandlerRevision::Unprotected))
+}
+
+/// Entfernt eine vorhandene Verschlüsselung (mit Passwort `old`) und setzt optional
+/// ein neues Passwort (`new`, AES-256). Inhalt und Struktur bleiben erhalten.
+pub fn change_password(bytes: &[u8], old: Option<&str>, new: Option<&str>) -> Result<Vec<u8>, String> {
+    use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
+    use lopdf::{EncryptionState, EncryptionVersion, LoadOptions, Permissions};
+    use std::collections::BTreeMap;
+
+    let mut doc = lopdf::Document::load_mem_with_options(bytes, LoadOptions::with_password(old.unwrap_or("")))
+        .map_err(|e| format!("{e}"))?;
+    if doc.is_encrypted() {
+        doc.decrypt(old.unwrap_or("")).map_err(|e| format!("{e}"))?;
+    }
+    if let Some(pw) = new.filter(|p| !p.is_empty()) {
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).map_err(|e| format!("{e}"))?;
+        let filter: Arc<dyn CryptFilter> = Arc::new(Aes256CryptFilter);
+        let version = EncryptionVersion::V5 {
+            encrypt_metadata: true,
+            crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), filter)]),
+            file_encryption_key: &key,
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: pw,
+            user_password: pw,
+            permissions: Permissions::all(),
+        };
+        let state = EncryptionState::try_from(version).map_err(|e| format!("{e}"))?;
+        doc.encrypt(&state).map_err(|e| format!("{e}"))?;
+    }
+    let mut out = Vec::new();
+    doc.save_to(&mut out).map_err(|e| format!("{e}"))?;
+    Ok(out)
+}
+
+/// PDF ohne Passwort (für Zusammenfügen und Übernehmen in andere Dokumente).
+pub fn unlocked(bytes: Vec<u8>, password: Option<&str>) -> Result<Vec<u8>, String> {
+    let encrypted = match load(&bytes, password) {
+        Ok(d) => is_encrypted(&d),
+        Err(_) => true,
+    };
+    if encrypted {
+        change_password(&bytes, password, None)
+    } else {
+        Ok(bytes)
+    }
+}
+
+/// Neue PDF aus einzelnen Seiten einer anderen erzeugen.
+pub fn extract_pages(bytes: &[u8], password: Option<&str>, pages: &[usize]) -> Result<Vec<u8>, String> {
+    let src = load(bytes, password).map_err(|_| crate::i18n::t("Kopie fehlgeschlagen", "Copy failed").to_string())?;
+    let mut out = pdfium().create_new_pdf().map_err(|e| format!("{e:?}"))?;
+    for (k, &i) in pages.iter().enumerate() {
+        out.pages_mut()
+            .copy_page_from_document(&src, i as PdfPageIndex, k as PdfPageIndex)
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    out.save_to_bytes().map_err(|e| format!("{e:?}"))
+}
+
+// ---------------------------------------------------------------------------
 // Dokument
 
 pub struct Document {
@@ -395,6 +463,8 @@ pub struct Document {
     pub name: Option<String>,
     pub bytes: Arc<Vec<u8>>,
     pub password: Option<String>,
+    /// PDF ist verschlüsselt (Öffnungs- oder Berechtigungspasswort)
+    pub encrypted: bool,
     pub doc: Doc,
     pub pages: Vec<PageInfo>,
 }
@@ -403,7 +473,8 @@ impl Document {
     pub fn open(bytes: Arc<Vec<u8>>, password: Option<String>, path: Option<PathBuf>) -> Result<Self, LoadError> {
         let doc = load(&bytes, password.as_deref())?;
         let name = path.as_ref().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().to_string());
-        let mut d = Document { path, name, bytes, password, doc, pages: Vec::new() };
+        let encrypted = is_encrypted(&doc);
+        let mut d = Document { path, name, bytes, password, encrypted, doc, pages: Vec::new() };
         d.refresh_pages();
         Ok(d)
     }
@@ -427,10 +498,40 @@ impl Document {
             LoadError::NeedsPassword => crate::i18n::t("Passwort erforderlich", "Password required").into(),
             LoadError::Other(s) => s,
         })?;
+        self.encrypted = is_encrypted(&doc);
         self.doc = doc;
         self.bytes = bytes;
         self.refresh_pages();
         Ok(())
+    }
+
+    /// Bytes samt zugehörigem Passwort ersetzen (Rückgängig über eine Passwortänderung hinweg).
+    pub fn set_bytes_with_password(&mut self, bytes: Arc<Vec<u8>>, password: Option<String>) -> Result<(), String> {
+        let old = std::mem::replace(&mut self.password, password);
+        let r = self.set_bytes(bytes);
+        if r.is_err() {
+            self.password = old;
+        }
+        r
+    }
+
+    /// Passwort setzen, ändern (`Some`) oder entfernen (`None`).
+    pub fn set_password(&mut self, new: Option<String>) -> Result<(), String> {
+        let bytes = change_password(&self.bytes, self.password.as_deref(), new.as_deref())?;
+        self.set_bytes_with_password(Arc::new(bytes), new)
+    }
+
+    /// Seiten `pages` einer anderen PDF an Position `at` einfügen.
+    pub fn import_pages(&mut self, src: &[u8], src_password: Option<&str>, pages: &[usize], at: usize) -> Result<(), String> {
+        let src = load(src, src_password).map_err(|_| crate::i18n::t("Kopie fehlgeschlagen", "Copy failed").to_string())?;
+        for (k, &i) in pages.iter().enumerate() {
+            self.doc
+                .pages_mut()
+                .copy_page_from_document(&src, i as PdfPageIndex, (at + k) as PdfPageIndex)
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        drop(src);
+        self.commit()
     }
 
     /// Seite um 90° drehen (`cw` = im Uhrzeigersinn).
@@ -635,6 +736,52 @@ mod reorder_tests {
         let merged = merge(&[rd(&b), rd(&a)]).unwrap();
         let m = load(&merged, None).ok().unwrap();
         assert_eq!(texts(&m), ["B0", "B1", "B2", "A0", "A1"]);
+    }
+
+    #[test]
+    fn transfer_pages() {
+        let mut a = Document::open(Arc::new(make(3, "A")), None, None).ok().unwrap();
+        let b = Document::open(Arc::new(make(2, "B")), None, None).ok().unwrap();
+        a.import_pages(&b.bytes, None, &[1, 0], 1).unwrap();
+        assert_eq!(texts(&a.doc), ["A0", "B1", "B0", "A1", "A2"]);
+        let x = extract_pages(&a.bytes, None, &[4, 1]).unwrap();
+        assert_eq!(texts(&load(&x, None).ok().unwrap()), ["A2", "B1"]);
+    }
+
+    #[test]
+    fn passwords() {
+        let mut d = Document::open(Arc::new(make(3, "P")), None, None).ok().unwrap();
+        assert!(!d.encrypted);
+        d.set_password(Some("geheim äß".into())).unwrap();
+        assert!(d.encrypted);
+        assert!(matches!(load(&d.bytes, None), Err(LoadError::NeedsPassword)));
+        assert!(matches!(load(&d.bytes, Some("falsch")), Err(LoadError::NeedsPassword)));
+        assert_eq!(texts(&load(&d.bytes, Some("geheim äß")).ok().unwrap()), ["P0", "P1", "P2"]);
+        // Seitenoperationen behalten den Schutz
+        d.reorder(&[2, 1, 0]).unwrap();
+        assert!(matches!(load(&d.bytes, None), Err(LoadError::NeedsPassword)));
+        assert_eq!(texts(&d.doc), ["P2", "P1", "P0"]);
+        d.insert_blank(3).unwrap();
+        d.delete_page(3).unwrap();
+        assert!(d.encrypted && matches!(load(&d.bytes, None), Err(LoadError::NeedsPassword)));
+        // Ausgabe mit Elementen bleibt geschützt
+        let out = build_output(&d.bytes, d.password.as_deref(), &[Out::TextLine { page: 0, text: "Hallo".into(), baseline: pos2(50.0, 100.0), size: 12.0, color: Color32::RED, bold: false }]).unwrap();
+        assert!(matches!(load(&out, None), Err(LoadError::NeedsPassword)));
+        // ohne Passwort entsperrte Kopie (fürs Zusammenfügen)
+        let open = unlocked(out, d.password.as_deref()).unwrap();
+        assert_eq!(load(&open, None).ok().unwrap().pages().len(), 3);
+        // Passwort ändern und entfernen
+        d.set_password(Some("neu".into())).unwrap();
+        assert!(load(&d.bytes, Some("neu")).is_ok());
+        d.set_password(None).unwrap();
+        assert!(!d.encrypted);
+        let plain = load(&d.bytes, None).ok().unwrap();
+        assert_eq!(texts(&plain), ["P2", "P1", "P0"]);
+        std::fs::write(std::env::temp_dir().join("speedypdf-pw-test.pdf"), {
+            let mut e = Document::open(Arc::new(make(1, "S")), None, None).ok().unwrap();
+            e.set_password(Some("test".into())).unwrap();
+            e.bytes.to_vec()
+        }).unwrap();
     }
 }
 

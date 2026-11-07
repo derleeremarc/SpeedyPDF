@@ -1,0 +1,5 @@
+# In die Caddyfile deines Caddy-Containers einfügen. Das HTTPS-Zertifikat holt Caddy automatisch.
+speedypdf.sabineundmarc.ch {
+    encode gzip
+    reverse_proxy speedypdf-web:80
+}

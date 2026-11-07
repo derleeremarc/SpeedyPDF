@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpeedyPDF – schneller, schlanker PDF-Editor</title>
+<meta name="description" content="SpeedyPDF: PDFs ansehen, markieren, beschriften, sortieren und zusammenfügen – für Windows und Android. Ohne Konto, ohne Werbung, ohne Internetzugriff.">
+<script>
+  // Erstbesuch: englischsprachige Browser auf /en/ leiten (gewählte Sprache hat Vorrang)
+  try {
+    var l = localStorage.getItem('speedypdf-lang');
+    if (!l) l = /^de/i.test((navigator.languages && navigator.languages[0]) || navigator.language || 'de') ? 'de' : 'en';
+    if (l === 'en') location.replace('/en/');
+  } catch (e) {}
+</script>
+<link rel="alternate" hreflang="de" href="https://speedypdf.sabineundmarc.ch/">
+<link rel="alternate" hreflang="en" href="https://speedypdf.sabineundmarc.ch/en/">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#c62828">
+<meta property="og:title" content="SpeedyPDF – schneller, schlanker PDF-Editor">
+<meta property="og:description" content="PDFs markieren, beschriften, sortieren und zusammenfügen – für Windows und Android.">
+<meta property="og:image" content="https://speedypdf.sabineundmarc.ch/img/og-de.jpg">
+<meta property="og:url" content="https://speedypdf.sabineundmarc.ch/">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/img/logo.svg" alt="" width="36" height="36">SpeedyPDF</a>
+    <nav aria-label="Hauptnavigation">
+      <a href="#windows">Windows</a>
+      <a href="#android">Android</a>
+      <a href="/datenschutz/">Datenschutz &amp; Disclaimer</a>
+    </nav>
+    <div class="seg" aria-label="Sprache">
+      <a href="/" data-lang="de" aria-current="true" lang="de">DE</a>
+      <a href="/en/" data-lang="en" lang="en">EN</a>
+    </div>
+  </div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <h1>PDFs bearbeiten – <em>schnell</em>, schlank und privat.</h1>
+      <p class="lead">Markieren, beschriften, Seiten sortieren und PDFs zusammenfügen. Ohne Konto, ohne Werbung, ohne Abo – deine Dokumente bleiben auf deinem Gerät.</p>
+      <div class="actions">
+        <a class="btn btn-red" href="#windows"><span class="mi" aria-hidden="true">desktop_windows</span>Für Windows</a>
+        <a class="btn btn-ghost" href="#android"><span class="mi" aria-hidden="true">android</span>Für Android</a>
+      </div>
+      <ul class="pills">
+        <li><span class="mi" aria-hidden="true">wifi_off</span>Kein Internetzugriff</li>
+        <li><span class="mi" aria-hidden="true">block</span>Keine Werbung</li>
+        <li><span class="mi" aria-hidden="true">translate</span>Deutsch &amp; Englisch</li>
+      </ul>
+    </div>
+    <div class="desk">
+      <img src="/img/windows/de/1-bearbeiten.webp" width="1600" height="1040" alt="SpeedyPDF unter Windows: Dokument mit Markierungen und eingefügtem Text">
+    </div>
+  </div>
+</section>
+
+<section class="features" aria-labelledby="f-title">
+  <div class="wrap">
+    <h2 id="f-title" class="sr" style="position:absolute;left:-9999px">Funktionen</h2>
+    <div class="grid">
+      <div class="card"><span class="mi" aria-hidden="true">border_color</span><h3>Markieren &amp; beschriften</h3><p>Text farbig markieren, Text und Bilder einfügen, frei zeichnen und Bereiche abdecken.</p></div>
+      <div class="card"><span class="mi" aria-hidden="true">view_module</span><h3>Seiten sortieren</h3><p>Seiten per Ziehen umordnen, drehen, löschen oder leere Seiten einfügen.</p></div>
+      <div class="card"><span class="mi" aria-hidden="true">layers</span><h3>PDFs zusammenfügen</h3><p>Mehrere PDFs zu einem Dokument vereinen – Reihenfolge festlegen, fertig.</p></div>
+      <div class="card"><span class="mi" aria-hidden="true">image</span><h3>Als Bild exportieren</h3><p>Seiten als PNG oder JPG speichern, Text kopieren und im Dokument suchen.</p></div>
+      <div class="card"><span class="mi" aria-hidden="true">print</span><h3>Drucken &amp; teilen</h3><p>Über den Druckdialog von Windows bzw. den Android-Druckdienst – und mit anderen Apps teilen.</p></div>
+      <div class="card"><span class="mi" aria-hidden="true">lock</span><h3>Bleibt bei dir</h3><p>Keine Daten werden gesammelt oder gesendet. Alles geschieht direkt auf deinem Gerät.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="windows" class="platform alt" aria-labelledby="w-title">
+  <div class="wrap">
+    <div class="ph"><span class="mi" aria-hidden="true">desktop_windows</span><h2 id="w-title">Windows</h2><span class="badge ok">Verfügbar</span></div>
+    <p class="sub">Die Desktop-Version mit Tastenkürzeln, Drag &amp; Drop und Explorer-Vorschaubildern. Kann als Standard-PDF-Programm festgelegt werden.</p>
+    <div class="cols">
+      <div>
+        <div class="panel">
+          <h3>Installer herunterladen</h3>
+          <a class="btn btn-red" href="/download/SpeedyPDF-Setup-1.4.0.exe" download><span class="mi" aria-hidden="true">download</span>SpeedyPDF-Setup-1.4.0.exe</a>
+          <ul class="facts">
+            <li><span>Version</span><span>1.4.0</span></li>
+            <li><span>System</span><span>Windows 10 / 11, 64-Bit</span></li>
+            <li><span>Grösse</span><span>7,8 MB</span></li>
+            <li><span>Sprachen</span><span>Deutsch, Englisch</span></li>
+          </ul>
+          <p class="hash">SHA-256: 1173f863116c1fb89163902c1940c3f162fd99342603a950771ad1bc58e11be1</p>
+        </div>
+        <div class="panel">
+          <h3>Installation</h3>
+          <ol class="steps">
+            <li>Installer herunterladen und starten.</li>
+            <li>Falls Windows SmartScreen warnt: «Weitere Informationen» → «Trotzdem ausführen».</li>
+            <li>Am Ende optional «Als Standard-PDF-Programm festlegen» wählen.</li>
+          </ol>
+        </div>
+        <div class="panel">
+          <ul class="links">
+            <li><a href="/datenschutz/#disclaimer"><span class="mi" aria-hidden="true">gavel</span>Disclaimer</a></li>
+            <li><a href="/datenschutz/"><span class="mi" aria-hidden="true">privacy_tip</span>Datenschutzerklärung</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="viewer">
+        <div class="stage"><img src="/img/windows/de/1-bearbeiten.webp" width="1600" height="1040" alt="Dokument bearbeiten"></div>
+        <div class="thumbs">
+          <button type="button" aria-pressed="true" data-src="/img/windows/de/1-bearbeiten.webp" data-alt="Dokument bearbeiten"><img src="/img/windows/de/1-bearbeiten.webp" alt="" loading="lazy"><span>Bearbeiten</span></button>
+          <button type="button" aria-pressed="false" data-src="/img/windows/de/2-seiten.webp" data-alt="Seitenübersicht zum Sortieren"><img src="/img/windows/de/2-seiten.webp" alt="" loading="lazy"><span>Seiten</span></button>
+          <button type="button" aria-pressed="false" data-src="/img/windows/de/3-zusammenfuegen.webp" data-alt="PDFs zusammenfügen"><img src="/img/windows/de/3-zusammenfuegen.webp" alt="" loading="lazy"><span>Zusammenfügen</span></button>
+          <button type="button" aria-pressed="false" data-src="/img/windows/de/4-menue.webp" data-alt="Menü"><img src="/img/windows/de/4-menue.webp" alt="" loading="lazy"><span>Menü</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="android" class="platform" aria-labelledby="a-title">
+  <div class="wrap">
+    <div class="ph"><span class="mi" aria-hidden="true">android</span><h2 id="a-title">Android</h2><span class="badge test">Testphase</span></div>
+    <p class="sub">Gleicher Funktionsumfang mit Touch-Bedienung: Wischen scrollt, zwei Finger zoomen, die Werkzeuge liegen unten in Daumennähe. «Öffnen mit SpeedyPDF» direkt aus Mail, Dateien und anderen Apps.</p>
+    <div class="cols">
+      <div>
+        <div class="panel">
+          <h3>Google Play</h3>
+          <!-- Solange die App im Test ist: Platzhalter. Nach der Veröffentlichung diesen Block entfernen
+               und den auskommentierten Block darunter aktivieren (siehe LIESMICH.md). -->
+          <div class="qr">
+            <div class="box"><span class="mi" aria-hidden="true">qr_code</span></div>
+            <p>SpeedyPDF befindet sich derzeit in der Testphase. Sobald die App im Google Play Store veröffentlicht ist, findest du hier den Link und einen QR-Code.</p>
+          </div>
+          <!-- PLAY-LIVE
+          <div class="qr">
+            <img src="/img/playstore-qr.svg" alt="QR-Code zu SpeedyPDF im Google Play Store">
+            <p>QR-Code scannen oder<br><a class="btn btn-red" href="https://play.google.com/store/apps/details?id=ch.sabineundmarc.speedypdf"><span class="mi" aria-hidden="true">shop</span>Im Play Store öffnen</a></p>
+          </div>
+          PLAY-LIVE -->
+          <ul class="facts">
+            <li><span>Version</span><span>1.4.0</span></li>
+            <li><span>System</span><span>Android 10 oder neuer</span></li>
+            <li><span>Berechtigungen</span><span>keine Internet-Berechtigung</span></li>
+          </ul>
+        </div>
+        <div class="panel">
+          <ul class="links">
+            <li><a href="/datenschutz/"><span class="mi" aria-hidden="true">privacy_tip</span>Datenschutzerklärung der App</a></li>
+            <li><a href="/datenschutz/#disclaimer"><span class="mi" aria-hidden="true">gavel</span>Disclaimer</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="phones">
+        <figure class="phone"><div class="frame"><img src="/img/android/de/1-dokument-beschriften.webp" width="540" height="1080" loading="lazy" alt="Dokument beschriften"></div><figcaption>Beschriften</figcaption></figure>
+        <figure class="phone"><div class="frame"><img src="/img/android/de/2-seiten-sortieren.webp" width="540" height="1080" loading="lazy" alt="Seiten sortieren"></div><figcaption>Seiten sortieren</figcaption></figure>
+        <figure class="phone"><div class="frame"><img src="/img/android/de/3-pdfs-zusammenfuegen.webp" width="540" height="1080" loading="lazy" alt="PDFs zusammenfügen"></div><figcaption>Zusammenfügen</figcaption></figure>
+        <figure class="phone"><div class="frame"><img src="/img/android/de/4-alle-funktionen.webp" width="540" height="1080" loading="lazy" alt="Alle Funktionen"></div><figcaption>Alle Funktionen</figcaption></figure>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="privacy-band">
+  <div class="wrap">
+    <span class="mi" aria-hidden="true">verified_user</span>
+    <div>
+      <h2>Deine Dokumente bleiben bei dir</h2>
+      <p>SpeedyPDF hat keinen Internetzugriff, sammelt keine Daten und braucht kein Konto.</p>
+    </div>
+    <a class="btn btn-ghost" href="/datenschutz/">Datenschutz &amp; Disclaimer</a>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span class="grow">© 2026 SpeedyPDF</span>
+    <a href="/datenschutz/">Datenschutz &amp; Disclaimer</a>
+    <a href="/en/" data-lang="en" lang="en">English</a>
+  </div>
+</footer>
+<script src="/assets/site.js"></script>
+</body>
+</html>

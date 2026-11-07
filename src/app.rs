@@ -65,7 +65,17 @@ struct PageTex {
 
 struct Snapshot {
     bytes: Arc<Vec<u8>>,
+    /// Passwort, mit dem `bytes` geöffnet werden
+    password: Option<String>,
     items: Vec<Item>,
+}
+
+/// Dialog „Passwortschutz“
+#[derive(Default)]
+struct PwDlg {
+    new: String,
+    repeat: String,
+    focused: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -167,6 +177,8 @@ enum PageOp {
     InsertPdf(usize),
     InsertPdfBytes(usize, Vec<u8>),
     InsertBlank(usize),
+    /// Passwort setzen/ändern (`Some`) oder entfernen (`None`)
+    Password(Option<String>),
 }
 
 /// Reihenfolge, wenn die Seiten `moving` vor die (alte) Position `before` verschoben werden.
@@ -256,6 +268,7 @@ pub struct SpeedyApp {
     export_dlg: Option<ExportDlg>,
     job: Option<Job>,
     password: Option<PasswordPrompt>,
+    pw_dlg: Option<PwDlg>,
     clip: Option<Clip>,
     about: bool,
 
@@ -291,6 +304,8 @@ pub struct SpeedyApp {
     toolbar_need_icons: f32,
     /// Einstellungen beim nächsten Frame sofort speichern
     save_settings_now: bool,
+    /// Lage der Tabs in der Tableiste (für Drag & Drop von Seiten auf einen Tab)
+    tab_rects: Vec<Rect>,
 }
 
 impl SpeedyApp {
@@ -338,6 +353,7 @@ impl SpeedyApp {
             export_dlg: None,
             job: None,
             password: None,
+            pw_dlg: None,
             clip: None,
             about: false,
             em_factor,
@@ -364,6 +380,7 @@ impl SpeedyApp {
             toolbar_need: 0.0,
             toolbar_need_icons: 0.0,
             save_settings_now: false,
+            tab_rects: Vec::new(),
         };
         if let Some(p) = app.pending_open.take() {
             app.open_path(&p);
@@ -522,7 +539,10 @@ impl SpeedyApp {
                 }
             };
             let Some(doc) = doc else { continue };
-            if let Ok(bytes) = self.output_bytes_for(doc, items) {
+            let bytes = self.output_bytes_for(doc, items).and_then(|b| {
+                if doc.encrypted { pdf::unlocked(b, doc.password.as_deref()) } else { Ok(b) }
+            });
+            if let Ok(bytes) = bytes {
                 out.push(Picked {
                     name: doc.name.clone().unwrap_or_else(|| t("Unbenannt", "Untitled").into()),
                     location: doc.path.as_ref().map(|p| p.display().to_string()),
@@ -531,6 +551,103 @@ impl SpeedyApp {
             }
         }
         out
+    }
+
+    /// Seiten des aktiven Tabs in einen anderen Tab verschieben/kopieren.
+    /// `target`: Index des Ziel-Tabs, `None` = neuer Tab. Elemente auf den Seiten wandern mit.
+    pub(super) fn transfer_pages(&mut self, target: Option<usize>, pages: Vec<usize>, mv: bool) {
+        let Some(doc) = &self.doc else { return };
+        let mut pages = pages;
+        pages.sort_unstable();
+        pages.dedup();
+        pages.retain(|&p| p < doc.page_count());
+        if pages.is_empty() || target == Some(self.active) {
+            return;
+        }
+        if mv && pages.len() >= doc.page_count() {
+            self.error = Some(t(
+                "Es können nicht alle Seiten verschoben werden – mindestens eine muss bleiben. Kopiere sie stattdessen.",
+                "Not all pages can be moved – at least one has to stay. Copy them instead.",
+            ).into());
+            return;
+        }
+        self.finish_editing();
+        let doc = self.doc.as_ref().unwrap();
+        let (src, src_pw) = (doc.bytes.clone(), doc.password.clone());
+        let src_name = doc.name.clone().unwrap_or_else(|| t("Unbenannt", "Untitled").into());
+        // mitwandernde Elemente: k-te ausgewählte Seite → Ziel at + k
+        let carried: Vec<(usize, Item)> = self
+            .items
+            .iter()
+            .filter_map(|it| pages.iter().position(|&p| p == it.page).map(|k| (k, it.clone())))
+            .collect();
+        let count = pages.len();
+        let target_name;
+        match target {
+            Some(ti) => {
+                let Some(Some(tab)) = self.tabs.get_mut(ti) else { return };
+                let Some(tdoc) = tab.doc.as_mut() else { return };
+                let snap = Snapshot { bytes: tdoc.bytes.clone(), password: tdoc.password.clone(), items: tab.items.clone() };
+                let at = tdoc.page_count();
+                if let Err(e) = tdoc.import_pages(&src, src_pw.as_deref(), &pages, at) {
+                    self.error = Some(e);
+                    return;
+                }
+                tab.undo.push(snap);
+                if tab.undo.len() > MAX_UNDO {
+                    tab.undo.remove(0);
+                }
+                tab.redo.clear();
+                tab.dirty = true;
+                tab.items.extend(carried.into_iter().map(|(k, mut it)| {
+                    it.page = at + k;
+                    it
+                }));
+                target_name = tdoc.name.clone().unwrap_or_else(|| t("Unbenannt", "Untitled").into());
+            }
+            None => {
+                let bytes = match pdf::extract_pages(&src, src_pw.as_deref(), &pages) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.error = Some(e);
+                        return;
+                    }
+                };
+                let stem = src_name.strip_suffix(".pdf").or_else(|| src_name.strip_suffix(".PDF")).unwrap_or(&src_name).to_string();
+                target_name = format!("{stem} – {}.pdf", t("Auszug", "extract"));
+                let mut new_doc = match Document::open(Arc::new(bytes), None, None) {
+                    Ok(d) => d,
+                    Err(_) => return,
+                };
+                new_doc.name = Some(target_name.clone());
+                let items = carried
+                    .into_iter()
+                    .map(|(k, mut it)| {
+                        it.page = k;
+                        it
+                    })
+                    .collect();
+                self.tabs.push(Some(TabState { doc: Some(new_doc), items, dirty: true, zoom: 1.0, fit_width: true, ..Default::default() }));
+            }
+        }
+        if mv {
+            self.page_op(PageOp::Delete(pages));
+            self.page_sel.clear();
+        }
+        let what = if count == 1 { t("1 Seite", "1 page").to_string() } else { format!("{count} {}", t("Seiten", "pages")) };
+        let verb = if mv { t("verschoben nach", "moved to") } else { t("kopiert nach", "copied to") };
+        let (q1, q2) = (t("\u{201E}", "\u{201C}"), t("\u{201C}", "\u{201D}"));
+        self.status = format!("{what} {verb} {q1}{target_name}{q2}");
+    }
+
+    /// Andere Tabs mit Dokument: (Index, Name)
+    pub(super) fn other_tabs(&self) -> Vec<(usize, String)> {
+        self.tab_infos()
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| *i != self.active && self.tabs[*i].as_ref().is_some_and(|t| t.doc.is_some()))
+            .map(|(i, (name, _))| (i, name))
+            .collect()
     }
 
     fn open_bytes(&mut self, bytes: Arc<Vec<u8>>, password: Option<String>, path: Option<PathBuf>, name: Option<String>) {
@@ -840,7 +957,7 @@ impl SpeedyApp {
 
     fn push_undo(&mut self) {
         if let Some(d) = &self.doc {
-            self.undo.push(Snapshot { bytes: d.bytes.clone(), items: self.items.clone() });
+            self.undo.push(Snapshot { bytes: d.bytes.clone(), password: d.password.clone(), items: self.items.clone() });
             if self.undo.len() > MAX_UNDO {
                 self.undo.remove(0);
             }
@@ -853,14 +970,14 @@ impl SpeedyApp {
         let Some(d) = &mut self.doc else { return };
         let snap = if from_undo { self.undo.pop() } else { self.redo.pop() };
         let Some(snap) = snap else { return };
-        let cur = Snapshot { bytes: d.bytes.clone(), items: std::mem::take(&mut self.items) };
+        let cur = Snapshot { bytes: d.bytes.clone(), password: d.password.clone(), items: std::mem::take(&mut self.items) };
         if from_undo {
             self.redo.push(cur);
         } else {
             self.undo.push(cur);
         }
-        if !Arc::ptr_eq(&snap.bytes, &d.bytes) {
-            if let Err(e) = d.set_bytes(snap.bytes) {
+        if !Arc::ptr_eq(&snap.bytes, &d.bytes) || snap.password != d.password {
+            if let Err(e) = d.set_bytes_with_password(snap.bytes, snap.password) {
                 self.error = Some(e);
             }
             self.clear_caches();
@@ -876,7 +993,7 @@ impl SpeedyApp {
 
     fn page_op(&mut self, op: PageOp) {
         let Some(doc) = &mut self.doc else { return };
-        let snap = Snapshot { bytes: doc.bytes.clone(), items: self.items.clone() };
+        let snap = Snapshot { bytes: doc.bytes.clone(), password: doc.password.clone(), items: self.items.clone() };
         let res: Result<(), String> = match op {
             PageOp::Rotate(pages, cw) => {
                 let old = doc.pages.clone();
@@ -936,6 +1053,17 @@ impl SpeedyApp {
                     }
                 }
             }),
+            PageOp::Password(pw) => {
+                let removing = pw.is_none();
+                doc.set_password(pw).map(|_| {
+                    self.status = if removing {
+                        t("Passwortschutz entfernt – wird beim Speichern übernommen", "Password removed – applied when you save")
+                    } else {
+                        t("Passwort gesetzt – wird beim Speichern übernommen", "Password set – applied when you save")
+                    }
+                    .into();
+                })
+            }
         };
         match res {
             Ok(()) => {
@@ -1550,7 +1678,7 @@ impl SpeedyApp {
     // Tastatur & Zwischenablage
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.password.is_some() || self.export_dlg.is_some() || self.error.is_some() || self.merge.is_some() || self.about {
+        if self.password.is_some() || self.pw_dlg.is_some() || self.export_dlg.is_some() || self.error.is_some() || self.merge.is_some() || self.about {
             return;
         }
         let typing = ctx.egui_wants_keyboard_input() || self.editing.is_some();

@@ -74,6 +74,9 @@ icon!(IC_SORT, "\u{E8CB}", "\u{E8D5}");
 icon!(IC_LANG, "\u{F2B7}", "\u{E8E2}");
 icon!(IC_FOLDER_ADD, "\u{E8F4}", "\u{E2CC}");
 icon!(IC_CHECK, "\u{E73E}", "\u{E5CA}");
+icon!(IC_LOCK, "\u{E72E}", "\u{E897}");
+icon!(IC_UNLOCK, "\u{E785}", "\u{E898}");
+icon!(IC_SEND, "\u{E8A7}", "\u{E89E}");
 
 fn icon_family() -> FontFamily {
     FontFamily::Name("icons".into())
@@ -328,7 +331,7 @@ impl SpeedyApp {
 
     /// Kürzel, die auch ohne Dokument bzw. in der Seitenübersicht gelten.
     fn global_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.password.is_some() || self.export_dlg.is_some() || self.error.is_some() || self.merge.is_some() {
+        if self.password.is_some() || self.pw_dlg.is_some() || self.export_dlg.is_some() || self.error.is_some() || self.merge.is_some() {
             return;
         }
         let cmd = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
@@ -656,6 +659,11 @@ impl SpeedyApp {
         let infos = self.tab_infos();
         let mut switch = None;
         let mut close = None;
+        let mut rects = Vec::with_capacity(infos.len());
+        let drop_tab = self.page_drag.as_ref().and_then(|_| {
+            let p = ui.ctx().pointer_interact_pos()?;
+            self.tab_rects.iter().position(|r| r.contains(p)).filter(|&i| i != self.active)
+        });
         egui::Panel::top("tabs")
             .show_separator_line(false)
             .frame(Frame::new().fill(CHROME).inner_margin(Margin { left: 8, right: 8, top: 2, bottom: 0 }))
@@ -691,6 +699,11 @@ impl SpeedyApp {
                                     });
                                 });
                             let r = inner.response.rect;
+                            rects.push(r);
+                            if drop_tab == Some(i) {
+                                ui.painter().rect_stroke(r.shrink(1.0), CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, Stroke::new(2.0, RED), StrokeKind::Inside);
+                                ui.painter().rect_filled(r, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, Color32::from_rgba_unmultiplied(198, 40, 40, 40));
+                            }
                             if active {
                                 ui.painter().line_segment([r.left_top() + vec2(6.0, 0.5), r.right_top() + vec2(-6.0, 0.5)], Stroke::new(2.5, RED));
                             }
@@ -709,6 +722,7 @@ impl SpeedyApp {
                     });
                 });
             });
+        self.tab_rects = rects;
         if let Some(i) = close {
             self.close_tab(i);
         } else if let Some(i) = switch {
@@ -955,6 +969,11 @@ impl SpeedyApp {
             if ui.button(il(IC_PRINT, t("Drucken …", "Print …"))).clicked() {
                 ui.close();
                 self.start_print();
+            }
+            let locked = self.doc.as_ref().is_some_and(|d| d.encrypted);
+            if ui.button(il(if locked { IC_LOCK } else { IC_UNLOCK }, t("Passwortschutz …", "Password protection …"))).clicked() {
+                ui.close();
+                self.pw_dlg = Some(PwDlg::default());
             }
             ui.separator();
             if ui.button(il(IC_GRID, t("Seiten sortieren …", "Sort pages …"))).clicked() {
@@ -1235,6 +1254,13 @@ impl SpeedyApp {
     fn finish_page_drag(&mut self, cells: &[Rect], pointer: Option<Pos2>, horizontal: bool) {
         let Some(moving) = self.page_drag.take() else { return };
         let Some(p) = pointer else { return };
+        let latest = CTX.with(|c| c.borrow().as_ref().and_then(|c| c.pointer_latest_pos()));
+        if let Some(ti) = self.tab_rects.iter().position(|r| latest.is_some_and(|q| r.contains(q)) || r.contains(p)) {
+            if ti != self.active {
+                self.transfer_pages(Some(ti), moving, true);
+            }
+            return;
+        }
         let n = cells.len();
         let before = Self::drop_index(cells, p, horizontal);
         let order = move_order(n, &moving, before);
@@ -1248,6 +1274,11 @@ impl SpeedyApp {
             self.current_page = f;
         }
         self.status = t("Seiten neu sortiert", "Pages reordered").into();
+    }
+
+    /// Zeiger über einem anderen Tab (Ablage verschiebt die Seiten dorthin)?
+    fn over_other_tab(&self, p: Pos2) -> bool {
+        self.tab_rects.iter().enumerate().any(|(i, r)| i != self.active && r.contains(p))
     }
 
     fn paint_drop_marker(ui: &Ui, cells: &[Rect], p: Pos2, horizontal: bool) {
@@ -1269,6 +1300,7 @@ impl SpeedyApp {
         let ctx = ui.ctx().clone();
         let mut op: Option<PageOp> = None;
         let mut goto: Option<usize> = None;
+        let mut transfer: Option<(Option<usize>, Vec<usize>, bool)> = None;
         egui::Panel::left("thumbs")
             .resizable(true)
             .default_size(172.0)
@@ -1359,6 +1391,11 @@ impl SpeedyApp {
                                     op = Some(PageOp::InsertBlank(i + 1));
                                     ui.close();
                                 }
+                                ui.menu_button(il(IC_SEND, t("In Tab", "To tab")), |ui| {
+                                    if let Some((target, mv)) = self.tab_target_items(ui, 1) {
+                                        transfer = Some((target, vec![i], mv));
+                                    }
+                                });
                                 ui.separator();
                                 if ui.add_enabled(n > 1, Button::new(il(IC_DELETE, t("Seite löschen", "Delete page")))).clicked() {
                                     op = Some(PageOp::Delete(vec![i]));
@@ -1370,7 +1407,7 @@ impl SpeedyApp {
                     });
                     // Drag & Drop: Einfügemarke und automatisches Scrollen
                     if self.page_drag.is_some() {
-                        if let Some(p) = pointer {
+                        if let Some(p) = pointer.filter(|p| !self.over_other_tab(*p)) {
                             Self::paint_drop_marker(ui, &cells, p, false);
                             let clip = ui.clip_rect();
                             if p.y < clip.min.y + 30.0 {
@@ -1389,13 +1426,39 @@ impl SpeedyApp {
         if let Some(i) = goto {
             self.scroll_to(i, 0.0);
         }
-        if let Some(op) = op {
+        if let Some((target, pages, mv)) = transfer {
+            self.transfer_pages(target, pages, mv);
+        } else if let Some(op) = op {
             self.page_op(op);
         }
     }
 
     // -----------------------------------------------------------------------
     // Seitenübersicht (Sortieren)
+
+    /// Menüeinträge „Verschieben nach / Kopieren nach“ für die Seiten `pages`.
+    /// Gibt (Ziel, verschieben?) zurück; Ziel `None` = neuer Tab.
+    fn tab_target_items(&self, ui: &mut Ui, pages: usize) -> Option<(Option<usize>, bool)> {
+        let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+        let others = self.other_tabs();
+        let mut pick = None;
+        for (mv, title) in [(true, t("Verschieben nach", "Move to")), (false, t("Kopieren nach", "Copy to"))] {
+            ui.label(RichText::new(title).color(MUTED).size(12.0));
+            ui.add_enabled_ui(!mv || pages < n, |ui| {
+                for (i, name) in &others {
+                    if ui.button(il(if mv { IC_SEND } else { IC_COPY }, name)).clicked() {
+                        pick = Some((Some(*i), mv));
+                        ui.close();
+                    }
+                }
+                if ui.button(il(IC_ADD, t("Neuer Tab", "New tab"))).clicked() {
+                    pick = Some((None, mv));
+                    ui.close();
+                }
+            });
+        }
+        pick
+    }
 
     fn organize_actions(&mut self, ui: &mut Ui) {
         let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
@@ -1419,6 +1482,22 @@ impl SpeedyApp {
         }
         if ui.button(il(IC_FOLDER_ADD, t("PDF einfügen", "Insert PDF"))).on_hover_text(t("Nach der Auswahl einfügen", "Insert after the selection")).clicked() {
             op = Some(PageOp::InsertPdf(at));
+        }
+        let mut transfer = None;
+        ui.add_enabled_ui(has, |ui| {
+            egui::containers::menu::MenuButton::from_button(Button::new(il(IC_SEND, t("In Tab", "To tab"))))
+                .ui(ui, |ui| {
+                    transfer = self.tab_target_items(ui, sel.len());
+                })
+                .0
+                .on_hover_text(t(
+                    "Ausgewählte Seiten in einen anderen Tab verschieben oder kopieren – oder Seiten direkt auf einen Tab ziehen",
+                    "Move or copy the selected pages to another tab – or drag pages onto a tab",
+                ));
+        });
+        if let Some((target, mv)) = transfer {
+            self.transfer_pages(target, sel.clone(), mv);
+            return;
         }
         if has {
             vsep(ui);
@@ -1475,6 +1554,7 @@ impl SpeedyApp {
         let mut cells: Vec<Rect> = Vec::with_capacity(n);
         let mut open_page = None;
         let mut ctx_op = None;
+        let mut ctx_transfer: Option<(Option<usize>, Vec<usize>, bool)> = None;
         ScrollArea::vertical().auto_shrink(false).id_salt("organizer").show(ui, |ui| {
             let avail = ui.available_width();
             let cols = (((avail - 40.0) / cell.x).floor() as usize).max(1);
@@ -1580,6 +1660,11 @@ impl SpeedyApp {
                         ctx_op = Some(PageOp::Reorder(move_order(n, &sel, n)));
                         ui.close();
                     }
+                    ui.menu_button(il(IC_SEND, t("In Tab", "To tab")), |ui| {
+                        if let Some((target, mv)) = self.tab_target_items(ui, sel.len()) {
+                            ctx_transfer = Some((target, sel.clone(), mv));
+                        }
+                    });
                     ui.separator();
                     if ui.add_enabled(sel.len() < n, Button::new(il(IC_DELETE, t("Löschen", "Delete")))).clicked() {
                         ctx_op = Some(PageOp::Delete(sel.clone()));
@@ -1588,7 +1673,7 @@ impl SpeedyApp {
                 });
             }
             if self.page_drag.is_some() {
-                if let Some(p) = pointer {
+                if let Some(p) = pointer.filter(|p| !self.over_other_tab(*p)) {
                     Self::paint_drop_marker(ui, &cells, p, true);
                     let clip = ui.clip_rect();
                     if p.y < clip.min.y + 40.0 {
@@ -1610,6 +1695,10 @@ impl SpeedyApp {
         });
         if self.page_drag.is_some() && ctx.input(|i| i.pointer.any_released()) {
             self.finish_page_drag(&cells, pointer, true);
+        }
+        if let Some((target, pages, mv)) = ctx_transfer {
+            self.transfer_pages(target, pages, mv);
+            return;
         }
         if let Some(op) = ctx_op {
             let resets = matches!(op, PageOp::Delete(_));
@@ -1769,7 +1858,8 @@ impl SpeedyApp {
                 if pw.wrong {
                     ui.label(RichText::new(t("Das Passwort stimmt nicht. Bitte erneut versuchen.", "Wrong password. Please try again.")).color(RED));
                 }
-                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                // Das Feld holt sich den Fokus jedes Mal zurück – Enter daher direkt abfragen.
+                if ui.input(|i| i.key_pressed(Key::Enter)) && !pw.input.is_empty() {
                     submit = true;
                 }
                 ui.add_space(10.0);
@@ -1788,6 +1878,10 @@ impl SpeedyApp {
             } else if cancel {
                 self.password = None;
             }
+        }
+
+        if self.pw_dlg.is_some() {
+            self.password_dialog(ctx);
         }
 
         if self.export_dlg.is_some() {
@@ -1923,6 +2017,69 @@ impl SpeedyApp {
                     }
                 });
             });
+        }
+    }
+
+    fn password_dialog(&mut self, ctx: &egui::Context) {
+        let Some(doc) = &self.doc else {
+            self.pw_dlg = None;
+            return;
+        };
+        let locked = doc.encrypted;
+        let mut action: Option<Option<String>> = None;
+        let mut cancel = false;
+        egui::Modal::new(Id::unique("pwdlg")).show(ctx, |ui| {
+            ui.set_width(fit_width(ui, 380.0));
+            let d = self.pw_dlg.as_mut().unwrap();
+            ui.label(heading(t("Passwortschutz", "Password protection")));
+            let info = if locked {
+                t("Dieses Dokument ist passwortgeschützt. Du kannst den Schutz entfernen oder ein neues Passwort festlegen.",
+                  "This document is password protected. You can remove the protection or set a new password.")
+            } else {
+                t("Wer das Dokument öffnen will, muss dann dieses Passwort eingeben (AES-256-Verschlüsselung).",
+                  "Anyone opening the document will need to enter this password (AES-256 encryption).")
+            };
+            ui.label(RichText::new(info).color(MUTED));
+            ui.add_space(10.0);
+            egui::Grid::new("pwgrid").num_columns(2).spacing(vec2(12.0, 8.0)).show(ui, |ui| {
+                ui.label(RichText::new(if locked { t("Neues Passwort", "New password") } else { t("Passwort", "Password") }).color(MUTED));
+                let r = ui.add(TextEdit::singleline(&mut d.new).password(true).background_color(RAIL).desired_width(210.0).margin(Margin::symmetric(6, 5)));
+                if !d.focused {
+                    r.request_focus();
+                    d.focused = true;
+                }
+                ui.end_row();
+                ui.label(RichText::new(t("Wiederholen", "Repeat")).color(MUTED));
+                ui.add(TextEdit::singleline(&mut d.repeat).password(true).background_color(RAIL).desired_width(210.0).margin(Margin::symmetric(6, 5)));
+                ui.end_row();
+            });
+            let mismatch = !d.repeat.is_empty() && d.new != d.repeat;
+            if mismatch {
+                ui.label(RichText::new(t("Die Passwörter stimmen nicht überein.", "The passwords do not match.")).color(RED));
+            }
+            let can_set = !d.new.is_empty() && d.new == d.repeat;
+            ui.add_space(6.0);
+            ui.label(RichText::new(t("Die Änderung wird beim Speichern in die Datei übernommen.", "The change is written to the file when you save.")).color(MUTED).size(12.0));
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if locked { t("Passwort ändern", "Change password") } else { t("Passwort setzen", "Set password") };
+                let b = Button::new(il_c(IC_LOCK, label, Color32::WHITE)).fill(if can_set { RED } else { MUTED }).min_size(vec2(140.0, 30.0));
+                if ui.add_enabled(can_set, b).clicked() || (can_set && ui.input(|i| i.key_pressed(Key::Enter))) {
+                    action = Some(Some(d.new.clone()));
+                }
+                if locked && ui.button(il(IC_UNLOCK, t("Schutz entfernen", "Remove protection"))).clicked() {
+                    action = Some(None);
+                }
+                if ui.button(t("Abbrechen", "Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    cancel = true;
+                }
+            });
+        });
+        if let Some(pw) = action {
+            self.pw_dlg = None;
+            self.page_op(PageOp::Password(pw));
+        } else if cancel {
+            self.pw_dlg = None;
         }
     }
 

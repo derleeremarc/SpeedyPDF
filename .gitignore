@@ -11,3 +11,6 @@
 /android/*.jks
 /android/app/src/main/jniLibs
 /thumbs/target
+
+# Website: Installer-Kopie
+/website/public/download

@@ -53,13 +53,11 @@ mod imp {
     }
 
     pub fn is_default() -> bool {
-        reg_string(
-            HKEY_CURRENT_USER,
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.pdf\\UserChoice",
-            "ProgId",
-        )
-        .map(|p| p.eq_ignore_ascii_case(super::PROG_ID))
-        .unwrap_or(false)
+        // Windows 11 speichert die Wahl neu unter "UserChoiceLatest" (ältere Builds: "UserChoice").
+        const BASE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.pdf\\";
+        let prog = reg_string(HKEY_CURRENT_USER, &format!("{BASE}UserChoiceLatest\\ProgId"), "ProgId")
+            .or_else(|| reg_string(HKEY_CURRENT_USER, &format!("{BASE}UserChoice"), "ProgId"));
+        prog.map(|p| p.eq_ignore_ascii_case(super::PROG_ID)).unwrap_or(false)
     }
 }
 
