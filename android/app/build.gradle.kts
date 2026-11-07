@@ -19,8 +19,8 @@ android {
         applicationId = "ch.sabineundmarc.speedypdf"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.4.0"
+        versionCode = 4
+        versionName = "1.4.1"
     }
 
     signingConfigs {

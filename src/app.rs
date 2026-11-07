@@ -246,6 +246,13 @@ pub struct SpeedyApp {
     fit_width: bool,
     fit_pending: bool,
     last_zoom_change: Instant,
+    /// Touch: Nachlaufgeschwindigkeit nach dem Wischen (Punkte/s)
+    fling: Vec2,
+    /// Touch: geglättete Wischgeschwindigkeit und Zeit der letzten Bewegung
+    scroll_vel: Vec2,
+    scroll_vel_t: f64,
+    /// Touch: Beginn einer Berührung, die egui (noch) nicht als Ziehen erkannt hat
+    flick_start: Option<(Pos2, f64)>,
     scroll_offset: Vec2,
     viewport: Rect,
     pending_offset: Option<Vec2>,
@@ -337,6 +344,10 @@ impl SpeedyApp {
             fit_width: true,
             fit_pending: false,
             last_zoom_change: Instant::now(),
+            fling: Vec2::ZERO,
+            scroll_vel: Vec2::ZERO,
+            scroll_vel_t: 0.0,
+            flick_start: None,
             scroll_offset: Vec2::ZERO,
             viewport: Rect::NOTHING,
             pending_offset: None,
@@ -1461,18 +1472,41 @@ impl SpeedyApp {
     }
 
     fn set_zoom(&mut self, z: f32, anchor: Option<Pos2>) {
+        let a = anchor.unwrap_or(self.viewport.center());
+        self.zoom_pan(z, a, a);
+    }
+
+    /// Zoomen und verschieben: Der Inhaltspunkt, der bisher unter `from` lag, landet unter `to`
+    /// (Pinch: `from` = alte Fingermitte, `to` = neue). Rechnet über die echte Seitenanordnung,
+    /// damit Abstände und Zentrierung nicht zum Wackeln führen.
+    fn zoom_pan(&mut self, z: f32, from: Pos2, to: Pos2) {
         let z = z.clamp(MIN_ZOOM, MAX_ZOOM);
-        if (z - self.zoom).abs() < 1e-4 {
+        let zoom_changes = (z - self.zoom).abs() >= 1e-4;
+        if !zoom_changes && from == to {
             return;
         }
-        let k = z / self.zoom;
-        let local = anchor.map(|a| a - self.viewport.min).unwrap_or(self.viewport.size() / 2.0);
-        let local = if local.x.is_finite() { local } else { Vec2::ZERO };
-        let off = (self.scroll_offset + local) * k - local;
-        self.zoom = z;
+        if !self.viewport.is_finite() || self.viewport.width() <= 0.0 {
+            self.zoom = z;
+            return;
+        }
+        let w = self.viewport.width();
+        let base = self.pending_offset.unwrap_or(self.scroll_offset);
+        let (old_rects, _) = self.layout(w);
+        let c = (from - self.viewport.min + base).to_pos2();
+        let Some(i) = Self::page_at(&old_rects, c, true) else {
+            self.zoom = z;
+            return;
+        };
+        let in_page = (c - old_rects[i].min) / self.zoom;
+        if zoom_changes {
+            self.zoom = z;
+            self.last_zoom_change = Instant::now();
+            self.fit_width = false;
+        }
+        let (new_rects, _) = self.layout(w);
+        let c2 = new_rects[i].min + in_page * self.zoom;
+        let off = c2.to_vec2() - (to - self.viewport.min);
         self.pending_offset = Some(off.max(Vec2::ZERO));
-        self.last_zoom_change = Instant::now();
-        self.fit_width = false;
     }
 
     fn fit_zoom(&self, avail_w: f32) -> f32 {
@@ -1849,16 +1883,65 @@ impl SpeedyApp {
             self.fit_pending = false;
         }
 
-        // Strg+Mausrad / Pinch
-        let zd = ctx.input(|i| i.zoom_delta());
-        if zd != 1.0 {
-            if let Some(p) = ctx.pointer_hover_pos().filter(|p| self.viewport.contains(*p)) {
-                self.set_zoom(self.zoom * zd, Some(p));
+        if let Some(mt) = ctx.input(|i| i.multi_touch()).filter(|mt| self.viewport.contains(mt.center_pos)) {
+            // Zwei Finger: Zoomen um die Fingermitte und gleichzeitig mitverschieben – in einem Schritt
+            self.fling = Vec2::ZERO;
+            let to = mt.center_pos;
+            self.zoom_pan(self.zoom * mt.zoom_delta, to - mt.translation_delta, to);
+        } else {
+            // Strg+Mausrad
+            let zd = ctx.input(|i| i.zoom_delta());
+            if zd != 1.0 {
+                if let Some(p) = ctx.pointer_hover_pos().filter(|p| self.viewport.contains(*p)) {
+                    self.set_zoom(self.zoom * zd, Some(p));
+                }
+            }
+        }
+
+        // Touch: sehr schnelles Wischen, bei dem Drücken und Loslassen im selben Bild ankommen –
+        // egui erkennt das weder als Klick noch als Ziehen.
+        if platform::TOUCH {
+            let (events, now, multi) = ctx.input(|i| (i.events.clone(), i.time, i.multi_touch().is_some()));
+            if multi || !matches!(self.drag, Drag::None) {
+                self.flick_start = None;
+            }
+            for e in &events {
+                if let egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, .. } = e {
+                    if *pressed {
+                        self.flick_start = (self.viewport.contains(*pos) && self.tool == Tool::Select).then_some((*pos, now));
+                    } else if let Some((p0, t0)) = self.flick_start.take() {
+                        let d = *pos - p0;
+                        let dt = (now - t0).max(1.0 / 60.0) as f32;
+                        if d.length() > 24.0 && dt < 0.35 {
+                            let base = self.pending_offset.unwrap_or(self.scroll_offset);
+                            self.pending_offset = Some((base - d).max(Vec2::ZERO));
+                            let v = d / dt;
+                            self.fling = v * (8000.0 / v.length()).min(1.0);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Touch: Nachlaufen nach dem Wischen
+        if self.fling != Vec2::ZERO {
+            if ctx.input(|i| i.pointer.any_down()) {
+                self.fling = Vec2::ZERO;
+            } else {
+                let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
+                let base = self.pending_offset.unwrap_or(self.scroll_offset);
+                self.pending_offset = Some((base - self.fling * dt).max(Vec2::ZERO));
+                self.fling *= (-3.0 * dt).exp();
+                if self.fling.length() < 20.0 {
+                    self.fling = Vec2::ZERO;
+                }
+                ctx.request_repaint();
             }
         }
 
         let (rects, total) = self.layout(avail.x);
         let mut sa = ScrollArea::both().auto_shrink(false).id_salt("pages");
+        let fling_req = self.pending_offset.filter(|_| self.fling != Vec2::ZERO);
         if let Some(off) = self.pending_offset.take() {
             sa = sa.scroll_offset(off);
         }
@@ -1889,7 +1972,17 @@ impl SpeedyApp {
             self.paint_drag_preview(&painter, &rects, origin);
             self.text_editor(ui, &rects, origin);
         });
-        self.scroll_offset = out.state.clamped_offset();
+        let clamped = out.state.clamped_offset();
+        // am Rand angekommen → Nachlaufen in dieser Richtung beenden
+        if let Some(req) = fling_req {
+            if (clamped.x - req.x).abs() > 0.5 {
+                self.fling.x = 0.0;
+            }
+            if (clamped.y - req.y).abs() > 0.5 {
+                self.fling.y = 0.0;
+            }
+        }
+        self.scroll_offset = clamped;
         self.viewport = out.inner_rect;
     }
 
@@ -1912,7 +2005,9 @@ impl SpeedyApp {
             self.textures.retain(|k, _| *k + 2 >= a && *k <= b + 2);
         }
         let settling = self.last_zoom_change.elapsed().as_secs_f32() < 0.18;
-        let mut budget = 2;
+        // während gewischt wird höchstens eine Seite pro Bild rendern, damit es flüssig bleibt
+        let moving = self.fling != Vec2::ZERO || matches!(self.drag, Drag::Scroll);
+        let mut budget = if moving { 1 } else { 2 };
         let mut pending = false;
         for &i in &visible {
             let r = rects[i];
@@ -2069,9 +2164,9 @@ impl SpeedyApp {
             Self::page_at(rects, c, false).map(|i| (i, to_page(i, p)))
         });
 
-        // Zwei Finger: immer scrollen (Zoomen erledigt `zoom_delta` im Canvas)
-        if let Some(mt) = ctx.input(|i| i.multi_touch()) {
-            ui.scroll_with_delta(mt.translation_delta);
+        // Zwei Finger: Zoomen und Verschieben erledigt `canvas` (zoom_pan)
+        if ctx.input(|i| i.multi_touch()).is_some() {
+            self.scroll_vel = Vec2::ZERO;
             if !matches!(self.drag, Drag::Move { .. } | Drag::Resize { .. }) {
                 self.drag = Drag::None;
                 if self.tool == Tool::Highlight {
@@ -2252,7 +2347,15 @@ impl SpeedyApp {
         }
 
         if resp.dragged_by(PointerButton::Primary) && matches!(self.drag, Drag::Scroll) {
-            ui.scroll_with_delta(resp.drag_delta());
+            // direkt dem Finger folgen – ohne die Glättungsanimation von egui
+            let d = resp.drag_delta();
+            ui.scroll_with_delta_animation(d, egui::style::ScrollAnimation::none());
+            let (now, dt) = ctx.input(|i| (i.time, i.stable_dt.clamp(0.001, 0.05)));
+            if d != Vec2::ZERO {
+                let v = d / dt;
+                self.scroll_vel = if now - self.scroll_vel_t > 0.1 { v } else { self.scroll_vel * 0.5 + v * 0.5 };
+                self.scroll_vel_t = now;
+            }
         } else if resp.dragged_by(PointerButton::Primary) {
             if let Some(pos) = resp.interact_pointer_pos() {
                 // automatisch scrollen am Rand
@@ -2349,7 +2452,17 @@ impl SpeedyApp {
                         self.items.push(Item { id: new_id(), page, kind });
                     }
                 }
-                Drag::Move { .. } | Drag::Resize { .. } | Drag::None | Drag::Scroll => {}
+                Drag::Scroll => {
+                    // Schwung mitnehmen, wenn der Finger beim Loslassen noch in Bewegung war
+                    let now = ctx.input(|i| i.time);
+                    if platform::TOUCH && now - self.scroll_vel_t < 0.08 && self.scroll_vel.length() > 150.0 {
+                        let v = self.scroll_vel;
+                        self.fling = v * (8000.0 / v.length()).min(1.0);
+                        ctx.request_repaint();
+                    }
+                    self.scroll_vel = Vec2::ZERO;
+                }
+                Drag::Move { .. } | Drag::Resize { .. } | Drag::None => {}
             }
         }
     }

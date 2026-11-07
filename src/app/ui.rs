@@ -104,6 +104,61 @@ pub fn il_c(icon: &str, text: &str, color: Color32) -> WidgetText {
     job.into()
 }
 
+/// Symbol „Abdecken“: Textzeilen, deren rechte Hälfte von einem Block verdeckt ist.
+/// Selbst gezeichnet (Maske, wird eingefärbt), weil die Symbolschriften nichts Passendes haben.
+fn cover_icon(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = Id::unique("cover_icon_tex");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return t;
+    }
+    const N: usize = 96; // Raster 24×24 mit 4-fachem Supersampling
+    const SS: usize = 4;
+    let inside = |x: f32, y: f32| -> bool {
+        // Block über der rechten Hälfte der mittleren Zeilen (mit kleinem Abstand rundherum)
+        let block = x >= 11.5 && x <= 21.5 && y >= 7.0 && y <= 17.0;
+        if block {
+            return true;
+        }
+        if x >= 10.0 && x <= 23.0 && y >= 5.5 && y <= 18.5 {
+            return false; // Lücke um den Block
+        }
+        // Textzeilen: oberste und unterste laufen durch, die mittleren verschwinden unter dem Block
+        let lines: [(f32, f32); 5] = [(3.5, 21.5), (8.5, 21.5), (12.0, 21.5), (15.5, 21.5), (20.5, 14.0)];
+        lines.iter().any(|&(ly, end)| x >= 2.5 && x <= end && (y - ly).abs() <= 0.9)
+    };
+    let mut px = Vec::with_capacity(N * N);
+    for py in 0..N {
+        for pxx in 0..N {
+            let mut hits = 0;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let x = (pxx as f32 + (sx as f32 + 0.5) / SS as f32) * 24.0 / N as f32;
+                    let y = (py as f32 + (sy as f32 + 0.5) / SS as f32) * 24.0 / N as f32;
+                    if inside(x, y) {
+                        hits += 1;
+                    }
+                }
+            }
+            let a = (hits * 255 / (SS * SS)) as u8;
+            px.push(Color32::from_rgba_premultiplied(a, a, a, a));
+        }
+    }
+    let img = ColorImage::new([N, N], px);
+    let t = ctx.load_texture("cover_icon", img, TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    t
+}
+
+/// Knopfinhalt mit dem Abdecken-Symbol (Größe `s`) und optionalem Text.
+fn cover_button<'a>(ctx: &egui::Context, s: f32, text: &str, color: Color32) -> Button<'a> {
+    let img = egui::Image::new(&cover_icon(ctx)).fit_to_exact_size(vec2(s, s)).tint(color);
+    if text.is_empty() {
+        Button::image(img)
+    } else {
+        Button::image_and_text(img, RichText::new(text).size(14.0).color(color))
+    }
+}
+
 fn icon_btn(ui: &mut Ui, icon: &str, tip: &str) -> egui::Response {
     ui.add(Button::new(il(icon, "")).min_size(vec2(32.0, 30.0))).on_hover_text(tip)
 }
@@ -396,42 +451,49 @@ impl SpeedyApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     self.cat_menu(ui);
-                    if let Some(d) = &self.doc {
-                        let name = d.name.clone().unwrap_or_else(|| t("Unbenannt", "Untitled").into());
-                        let name = if self.dirty { format!("{name} •") } else { name };
-                        ui.add(egui::Label::new(RichText::new(name).color(INK).size(14.0)).truncate());
-                    }
+                    // Knöpfe zuerst (rechts), der Dateiname bekommt nur den Platz dazwischen
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !has_doc {
-                            return;
+                        self.compact_buttons(ui, has_doc);
+                        if let Some(d) = &self.doc {
+                            let name = d.name.clone().unwrap_or_else(|| t("Unbenannt", "Untitled").into());
+                            let name = if self.dirty { format!("{name} •") } else { name };
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add(egui::Label::new(RichText::new(name).color(INK).size(14.0)).truncate());
+                            });
                         }
-                        if self.view == View::Read {
-                            let r = ui.add(Button::selectable(self.search.open, il(IC_SEARCH, "")).min_size(vec2(44.0, 40.0)));
-                            if r.clicked() {
-                                self.search.open = !self.search.open;
-                                self.search.focus = self.search.open;
-                            }
-                        }
-                        let org = self.view == View::Organize;
-                        let b = Button::new(il_c(if org { IC_CHECK } else { IC_GRID }, "", if org { Color32::WHITE } else { INK }))
-                            .fill(if org { RED } else { Color32::TRANSPARENT })
-                            .min_size(vec2(44.0, 40.0));
-                        if ui.add(b).clicked() {
-                            self.toggle_organize();
-                        }
-                        ui.add_enabled_ui(!self.redo.is_empty(), |ui| {
-                            if ui.add(Button::new(il(IC_REDO, "")).min_size(vec2(44.0, 40.0))).clicked() {
-                                self.restore(false);
-                            }
-                        });
-                        ui.add_enabled_ui(!self.undo.is_empty(), |ui| {
-                            if ui.add(Button::new(il(IC_UNDO, "")).min_size(vec2(44.0, 40.0))).clicked() {
-                                self.restore(true);
-                            }
-                        });
                     });
                 });
             });
+    }
+
+    fn compact_buttons(&mut self, ui: &mut Ui, has_doc: bool) {
+        if !has_doc {
+            return;
+        }
+        if self.view == View::Read {
+            let r = ui.add(Button::selectable(self.search.open, il(IC_SEARCH, "")).min_size(vec2(44.0, 40.0)));
+            if r.clicked() {
+                self.search.open = !self.search.open;
+                self.search.focus = self.search.open;
+            }
+        }
+        let org = self.view == View::Organize;
+        let b = Button::new(il_c(if org { IC_CHECK } else { IC_GRID }, "", if org { Color32::WHITE } else { INK }))
+            .fill(if org { RED } else { Color32::TRANSPARENT })
+            .min_size(vec2(44.0, 40.0));
+        if ui.add(b).clicked() {
+            self.toggle_organize();
+        }
+        ui.add_enabled_ui(!self.redo.is_empty(), |ui| {
+            if ui.add(Button::new(il(IC_REDO, "")).min_size(vec2(44.0, 40.0))).clicked() {
+                self.restore(false);
+            }
+        });
+        ui.add_enabled_ui(!self.undo.is_empty(), |ui| {
+            if ui.add(Button::new(il(IC_UNDO, "")).min_size(vec2(44.0, 40.0))).clicked() {
+                self.restore(true);
+            }
+        });
     }
 
     /// Untere Leiste auf dem Handy: Werkzeuge (Lesen) bzw. Seitenaktionen (Übersicht).
@@ -474,7 +536,8 @@ impl SpeedyApp {
                         let col = if sel { Color32::WHITE } else { INK };
                         let mut job = LayoutJob::default();
                         job.append(ic, 0.0, TextFormat { font_id: FontId::new(22.0, icon_family()), color: col, valign: Align::Center, ..Default::default() });
-                        let b = Button::new(job).fill(if sel { RED } else { Color32::TRANSPARENT }).min_size(vec2(w, 46.0));
+                        let b = if tool == Some(Tool::Whiteout) { cover_button(ui.ctx(), 24.0, "", col) } else { Button::new(job) };
+                        let b = b.fill(if sel { RED } else { Color32::TRANSPARENT }).min_size(vec2(w, 46.0));
                         if ui.add(b).clicked() {
                             match tool {
                                 Some(t) => {
@@ -782,8 +845,9 @@ impl SpeedyApp {
             for (k, (tool, ic, de, en, key)) in tools.into_iter().enumerate() {
                 let sel = self.tool == tool;
                 let col = if sel { Color32::WHITE } else { INK };
-                let text = il_c(ic, if labels { t(de, en) } else { "" }, col);
-                let b = Button::new(text).fill(if sel { RED } else { Color32::TRANSPARENT }).min_size(vec2(32.0, 26.0));
+                let label = if labels { t(de, en) } else { "" };
+                let b = if tool == Tool::Whiteout { cover_button(ui.ctx(), 16.0, label, col) } else { Button::new(il_c(ic, label, col)) };
+                let b = b.fill(if sel { RED } else { Color32::TRANSPARENT }).min_size(vec2(32.0, 26.0));
                 if ui.add(b).on_hover_text(format!("{} ({key})", t(de, en))).clicked() {
                     self.finish_editing();
                     self.tool = tool;
