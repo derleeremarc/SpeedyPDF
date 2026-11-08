@@ -11,11 +11,19 @@
 <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="theme-color" content="#c62828">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="SpeedyPDF">
+<meta property="og:locale" content="en_US">
 <meta property="og:title" content="SpeedyPDF – fast, lean PDF editor">
-<meta property="og:description" content="Highlight, annotate, sort and merge PDFs – for Windows and Android.">
-<meta property="og:image" content="https://speedypdf.sabineundmarc.ch/img/og-en.jpg">
+<meta property="og:description" content="Highlight, annotate, sort and merge PDFs – for Windows and Android. No account, no ads.">
 <meta property="og:url" content="https://speedypdf.sabineundmarc.ch/en/">
-<link rel="stylesheet" href="/assets/style.css">
+<meta property="og:image" content="https://speedypdf.sabineundmarc.ch/img/og-en.jpg?v=2">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="SpeedyPDF logo: a black cat">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/assets/style.css?v=5">
 </head>
 <body>
 
@@ -25,6 +33,8 @@
     <nav aria-label="Main navigation">
       <a href="#windows">Windows</a>
       <a href="#android">Android</a>
+      <a href="#speedy">Speedy</a>
+      <a href="https://speedycapture.sabineundmarc.ch/en/">SpeedyCapture</a>
       <a href="/en/privacy/">Privacy &amp; Disclaimer</a>
     </nav>
     <div class="seg" aria-label="Language">
@@ -38,8 +48,8 @@
 <section class="hero">
   <div class="wrap">
     <div>
-      <h1>Edit PDFs – <em>fast</em>, lean and private.</h1>
-      <p class="lead">Highlight, annotate, sort pages and merge PDFs. No account, no ads, no subscription – your documents stay on your device.</p>
+      <h1>Edit PDFs – <em>fast</em>, lean and useful.</h1>
+      <p class="lead">Highlight, annotate, sort pages and merge PDFs. No account, no ads, no subscription – your documents stay on your device. Named after a cat who is <a href="#speedy">none of these things</a>.</p>
       <div class="actions">
         <a class="btn btn-red" href="#windows"><span class="mi" aria-hidden="true">desktop_windows</span>For Windows</a>
         <a class="btn btn-ghost" href="#android"><span class="mi" aria-hidden="true">android</span>For Android</a>
@@ -70,6 +80,32 @@
   </div>
 </section>
 
+<section id="speedy" class="speedy" aria-labelledby="s-title">
+  <div class="wrap">
+    <div class="speedy-grid">
+    <figure class="speedy-photo">
+      <img src="/img/speedy-sofa.webp" width="640" height="640" loading="lazy" alt="Speedy, a black cat, stretched out on a red sofa">
+      <figcaption>Speedy at his favourite activity: nothing.</figcaption>
+    </figure>
+    <div>
+    <div class="speedy-head">
+      <div>
+        <h2 id="s-title">Named after Speedy. Built to be his opposite.</h2>
+        <p>Speedy is our black cat. The name was ironic from day one: Speedy is lazy, always hungry and – with all due love – completely useless. The only thing he has ever done with a PDF is bite into it. See logo.</p>
+      </div>
+    </div>
+    <div class="vs">
+      <div class="vs-row vs-label"><span></span><span>Speedy <small>(cat)</small></span><span>SpeedyPDF <small>(software)</small></span></div>
+      <div class="vs-row"><span class="mi" aria-hidden="true">bolt</span><span>Takes 20 minutes from the sofa to his bowl. Including breaks.</span><span>Opens PDFs before you can say “meow”.</span></div>
+      <div class="vs-row"><span class="mi" aria-hidden="true">restaurant</span><span>Eats anything that isn’t nailed down – then keeps begging.</span><span>A lean 8 MB, easy on your memory.</span></div>
+      <div class="vs-row"><span class="mi" aria-hidden="true">work</span><span>Lies down on the keyboard the moment you want to work.</span><span>Helps you get work done. No cat hair on your documents.</span></div>
+      <div class="vs-row"><span class="mi" aria-hidden="true">lock</span><span>Keeps your secrets because he couldn’t care less.</span><span>Keeps your secrets because it has no internet access.</span></div>
+    </div>
+    </div>
+    </div>
+  </div>
+</section>
+
 <section id="windows" class="platform alt" aria-labelledby="w-title">
   <div class="wrap">
     <div class="ph"><span class="mi" aria-hidden="true">desktop_windows</span><h2 id="w-title">Windows</h2><span class="badge ok">Available</span></div>
@@ -78,14 +114,14 @@
       <div>
         <div class="panel">
           <h3>Download the installer</h3>
-          <a class="btn btn-red" href="/download/SpeedyPDF-Setup-1.4.0.exe" download><span class="mi" aria-hidden="true">download</span>SpeedyPDF-Setup-1.4.0.exe</a>
+          <a class="btn btn-red" href="/download/SpeedyPDF-Setup-1.5.1.exe" download><span class="mi" aria-hidden="true">download</span>SpeedyPDF-Setup-1.5.1.exe</a>
           <ul class="facts">
-            <li><span>Version</span><span>1.4.0</span></li>
+            <li><span>Version</span><span>1.5.1</span></li>
             <li><span>System</span><span>Windows 10 / 11, 64-bit</span></li>
-            <li><span>Size</span><span>7.8 MB</span></li>
+            <li><span>Size</span><span>8.2 MB</span></li>
             <li><span>Languages</span><span>English, German</span></li>
           </ul>
-          <p class="hash">SHA-256: 1173f863116c1fb89163902c1940c3f162fd99342603a950771ad1bc58e11be1</p>
+          <details class="hash"><summary>Checksum (SHA-256)</summary><p>Lets you verify that the download is unchanged (PowerShell: <code>Get-FileHash</code>).</p><code>9d9cca49bd4ba6cf935aef5f35cbc3a5c31675d9e902cfa027170197d11a8d79</code></details>
         </div>
         <div class="panel">
           <h3>Installation</h3>
@@ -126,7 +162,7 @@
           <!-- Placeholder while in testing. After release remove this block and enable the commented block below (see LIESMICH.md). -->
           <div class="qr">
             <div class="box"><span class="mi" aria-hidden="true">qr_code</span></div>
-            <p>SpeedyPDF is currently being tested. As soon as the app is published on Google Play, you will find the link and a QR code here.</p>
+            <p>SpeedyPDF is currently being tested. As soon as the app is published on Google Play, you will find the link and a QR code here. Until then, patience – Speedy’s one true talent.</p>
           </div>
           <!-- PLAY-LIVE
           <div class="qr">
@@ -135,7 +171,7 @@
           </div>
           PLAY-LIVE -->
           <ul class="facts">
-            <li><span>Version</span><span>1.4.0</span></li>
+            <li><span>Version</span><span>1.5.1</span></li>
             <li><span>System</span><span>Android 10 or later</span></li>
             <li><span>Permissions</span><span>no internet permission</span></li>
           </ul>
@@ -157,12 +193,26 @@
   </div>
 </section>
 
+<section class="sibling-band" aria-labelledby="sib-title">
+  <div class="wrap">
+    <div class="sibling" style="--sib:#00969b">
+      <img src="/img/speedycapture.svg" alt="" width="72" height="72">
+      <div>
+        <p class="kicker">Also named after Speedy</p>
+        <h2 id="sib-title">SpeedyCapture</h2>
+        <p>Screen capture with editor: press Print, drag a region, add arrows and text, blur anything confidential. For Windows.</p>
+      </div>
+      <a class="btn btn-sib" href="https://speedycapture.sabineundmarc.ch/en/">Go to SpeedyCapture<span class="mi" aria-hidden="true">arrow_forward</span></a>
+    </div>
+  </div>
+</section>
+
 <section class="privacy-band">
   <div class="wrap">
     <span class="mi" aria-hidden="true">verified_user</span>
     <div>
       <h2>Your documents stay with you</h2>
-      <p>SpeedyPDF has no internet access, collects no data and needs no account.</p>
+      <p>SpeedyPDF has no internet access, collects no data and needs no account. The only PDF ever eaten here is the one in the logo.</p>
     </div>
     <a class="btn btn-ghost" href="/en/privacy/">Privacy &amp; Disclaimer</a>
   </div>
@@ -171,11 +221,12 @@
 
 <footer>
   <div class="wrap">
-    <span class="grow">© 2026 SpeedyPDF</span>
+    <span class="grow">© 2026 SpeedyPDF · Developed while Speedy was asleep. So, around the clock.</span>
+    <a href="https://speedycapture.sabineundmarc.ch/en/">SpeedyCapture</a>
     <a href="/en/privacy/">Privacy &amp; Disclaimer</a>
     <a href="/" data-lang="de" lang="de">Deutsch</a>
   </div>
 </footer>
-<script src="/assets/site.js"></script>
+<script src="/assets/site.js?v=5"></script>
 </body>
 </html>

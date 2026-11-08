@@ -16,10 +16,10 @@ server/                   docker-compose.yml, nginx-docker.conf, Caddyfile-Block
 deploy.ps1                Hochladen und Container starten
 ```
 
-## Vor dem Veröffentlichen
+## Kontaktangaben
 
-In `public/datenschutz/index.html` und `public/en/privacy/index.html` die Platzhalter
-`[Vorname Nachname]`, `[Adresse]`, `[kontakt@example.ch]` ersetzen.
+Stehen in `public/datenschutz/index.html` und `public/en/privacy/index.html` unter «Verantwortlich» / «Responsible»
+(derzeit Name, PLZ/Ort und E-Mail). Sobald ein Postfach da ist, dort die Postadresse ergänzen.
 
 ## Auf den Server bringen (Linux, Caddy in Docker)
 
