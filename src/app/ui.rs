@@ -971,6 +971,16 @@ impl SpeedyApp {
                 }
                 ui.add(egui::DragValue::new(&mut self.s.ink_width).range(0.5..=20.0).speed(0.1).suffix(" pt"))
                     .on_hover_text(t("Strichstärke", "Stroke width"));
+                // Schieberegler: 0,5–10 pt logarithmisch, dickere Striche über das Zahlenfeld
+                ui.scope(|ui| {
+                    ui.spacing_mut().slider_width = if platform::TOUCH { 84.0 } else { 96.0 };
+                    let s = egui::Slider::new(&mut self.s.ink_width, 0.5..=10.0)
+                        .logarithmic(true)
+                        .step_by(0.5)
+                        .clamping(egui::SliderClamping::Edits)
+                        .show_value(false);
+                    ui.add(s).on_hover_text(t("Strichstärke", "Stroke width"));
+                });
             }
             Tool::Text => {
                 vsep(ui);
@@ -997,7 +1007,22 @@ impl SpeedyApp {
             .add(egui::DragValue::new(&mut size).range(4.0..=144.0).speed(0.2).suffix(" pt"))
             .on_hover_text(t("Schriftgröße", "Font size"))
             .changed();
-        let b = Button::selectable(bold, RichText::new(t("F", "B")).family(FontFamily::Name("strong".into())));
+        // Schieberegler daneben: üblicher Bereich 6–72 pt, logarithmisch (kleine Größen fein);
+        // größere/kleinere Werte bleiben über das Zahlenfeld möglich und werden nicht abgeschnitten
+        changed |= ui
+            .scope(|ui| {
+                ui.spacing_mut().slider_width = if platform::TOUCH { 84.0 } else { 96.0 };
+                let s = egui::Slider::new(&mut size, 6.0..=72.0)
+                    .logarithmic(true)
+                    .step_by(1.0)
+                    .clamping(egui::SliderClamping::Edits)
+                    .show_value(false);
+                ui.add(s)
+            })
+            .inner
+            .on_hover_text(t("Schriftgröße", "Font size"))
+            .changed();
+        let b =Button::selectable(bold, RichText::new(t("F", "B")).family(FontFamily::Name("strong".into())));
         if ui.add(b.min_size(vec2(28.0, 26.0))).on_hover_text(t("Fett", "Bold")).clicked() {
             bold = !bold;
             changed = true;
