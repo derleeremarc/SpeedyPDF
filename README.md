@@ -34,7 +34,7 @@ cargo run -- datei.pdf       # Entwicklung (nutzt vendor\pdfium\pdfium.dll)
 cargo test                   # Rundlauf-Test: Elemente schreiben, rendern, Text prüfen
 ```
 
-Icon neu erzeugen (aus `assets/speedypdf.svg`): `cd tools/mkicon; cargo run --release`
+App-Icon: kommt fertig aus dem Design (`assets/speedypdf.svg/.ico/-256.png`, Android-`mipmap-*`, `android/store/playstore-icon-512.png`, Website-Icons). Daraus abgeleitet werden PDF-Dateisymbol, Android-Monochrom-Ebene und Feature-Grafiken: `cd tools/mkicon; cargo run --release`
 
 ## Android
 
@@ -48,8 +48,8 @@ Voraussetzungen: Android SDK (Plattform 36, Build-Tools, NDK 28), JDK 21, `cargo
 Rust-Ziele `aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`.
 
 ```powershell
-.uild-android.ps1 -Install     # Test-APK (x86_64) bauen und im Emulator starten
-.uild-android.ps1 -Release     # Play-Store-Bundle: androidppuild\outputsundleeleasepp-release.aab
+.\build-android.ps1 -Install     # Test-APK (x86_64) bauen und im Emulator starten
+.\build-android.ps1 -Release     # Play-Store-Bundle: android\app\build\outputs\bundle\release\app-release.aab
 ```
 
 Aufbau: `src/platform/android.rs` (JNI) ↔ `android/app/src/main/java/ch/sabineundmarc/speedypdf/MainActivity.java`.

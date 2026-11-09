@@ -1,5 +1,12 @@
-//! Erzeugt aus assets/speedypdf.svg alle Icons:
-//! Windows-ICO, PNGs, Android-Launcher-Icons (adaptiv) und das Play-Store-Icon.
+//! Erzeugt die vom App-Icon abgeleiteten Grafiken.
+//!
+//! Das App-Icon selbst (assets/speedypdf.svg/.ico/-256.png, Android-Launcher-Icons,
+//! Play-Store-Icon, Website-Icons) kommt fertig aus dem Design und wird nur kopiert.
+//! Dieses Werkzeug baut daraus:
+//! - Windows-Dateisymbol für PDFs (assets/pdf-document.ico/-256.png): Blatt + App-Icon als Plakette
+//! - Android-Monochrom-Ebene für „Designte Symbole“ (ic_launcher_monochrome.png)
+//! - Play-Store-Feature-Grafiken (android/store/feature-graphic-de/en.png)
+use resvg::tiny_skia::{Pixmap, PixmapPaint, Transform};
 use std::path::Path;
 
 fn tree(svg: &str) -> resvg::usvg::Tree {
@@ -8,11 +15,20 @@ fn tree(svg: &str) -> resvg::usvg::Tree {
     resvg::usvg::Tree::from_data(svg.as_bytes(), &opt).expect("SVG parsen")
 }
 
-fn render(tree: &resvg::usvg::Tree, size: u32) -> resvg::tiny_skia::Pixmap {
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).unwrap();
+fn render(tree: &resvg::usvg::Tree, size: u32) -> Pixmap {
+    let mut pixmap = Pixmap::new(size, size).unwrap();
     let scale = size as f32 / tree.size().width();
-    resvg::render(tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    resvg::render(tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
     pixmap
+}
+
+fn ico_entry(pm: &Pixmap) -> ico::IconDirEntry {
+    let mut rgba = Vec::with_capacity((pm.width() * pm.height() * 4) as usize);
+    for p in pm.pixels() {
+        let c = p.demultiply();
+        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    ico::IconDirEntry::encode(&ico::IconImage::from_rgba_data(pm.width(), pm.height(), rgba)).unwrap()
 }
 
 fn main() {
@@ -21,84 +37,44 @@ fn main() {
     let svg = std::fs::read_to_string(assets.join("speedypdf.svg")).expect("SVG lesen");
     let full = tree(&svg);
 
-    // Windows: ICO + PNG
-    let mut dir = ico::IconDir::new(ico::ResourceType::Icon);
-    for size in [16u32, 20, 24, 32, 40, 48, 64, 128, 256] {
-        let pm = render(&full, size);
-        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-        for p in pm.pixels() {
-            let c = p.demultiply();
-            rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
-        }
-        dir.add_entry(ico::IconDirEntry::encode(&ico::IconImage::from_rgba_data(size, size, rgba)).unwrap());
-    }
-    dir.write(std::fs::File::create(assets.join("speedypdf.ico")).unwrap()).unwrap();
-    render(&full, 256).save_png(assets.join("speedypdf-256.png")).unwrap();
-
-    // Android: Vordergrund ohne roten Hintergrund, in die sichere Zone (66 %) verkleinert
-    let bg = r##"<rect width="512" height="512" rx="112" fill="#c62828"/>"##;
-    assert!(svg.contains(bg), "Hintergrund-Rechteck nicht gefunden");
-    let body = svg.replacen(bg, "", 1);
-    let open_end = body.find('>').unwrap() + 1;
-    let close = body.rfind("</svg>").unwrap();
-    let inner = &body[open_end..close];
-    let fg_svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><g transform="translate(256 262) scale(0.62) translate(-256 -256)">{inner}</g></svg>"#
-    );
-    let fg = tree(&fg_svg);
-    let res = root.join("android/app/src/main/res");
-    for (dpi, size) in [("mdpi", 108u32), ("hdpi", 162), ("xhdpi", 216), ("xxhdpi", 324), ("xxxhdpi", 432)] {
-        let d = res.join(format!("mipmap-{dpi}"));
-        std::fs::create_dir_all(&d).unwrap();
-        render(&fg, size).save_png(d.join("ic_launcher_foreground.png")).unwrap();
-        // klassisches Icon für ältere Launcher (48 dp)
-        let legacy = size * 48 / 108;
-        render(&full, legacy).save_png(d.join("ic_launcher.png")).unwrap();
-        render(&full, legacy).save_png(d.join("ic_launcher_round.png")).unwrap();
-    }
-
-    // Windows-Dateisymbol für PDFs: weißes Blatt + Speedy als Plakette unten links
-    let doc_svg = std::fs::read_to_string(assets.join("pdf-document.svg")).expect("pdf-document.svg");
-    let doc = tree(&doc_svg);
-    // Plakette: nur Speedys Kopf (ohne roten Hintergrund), damit das Symbol dezent bleibt
-    // weiße Kontur um den Kopf, damit Speedy auch auf dunklem Hintergrund sichtbar ist
-    let outlined = inner.replacen(
-        r##"fill="#111317"/>"##,
-        r##"fill="#111317" stroke="#ffffff" stroke-width="18" stroke-linejoin="round" paint-order="stroke"/>"##,
-        1,
-    );
-    let cat_svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="44 30 448 448">{outlined}</svg>"#);
-    let cat = tree(&cat_svg);
+    // Windows-Dateisymbol für PDFs: weißes Blatt + App-Icon als Plakette unten links
+    let doc = tree(&std::fs::read_to_string(assets.join("pdf-document.svg")).expect("pdf-document.svg"));
     let mut dir = ico::IconDir::new(ico::ResourceType::Icon);
     for size in [16u32, 20, 24, 32, 40, 48, 64, 96, 128, 256] {
         let mut page = render(&doc, size);
-        // kleine Größen: Plakette relativ größer, sonst ist Speedy nicht erkennbar
-        let f = if size <= 24 { 0.60 } else if size <= 48 { 0.52 } else { 0.46 };
+        // kleine Größen: Plakette relativ größer, sonst ist sie nicht erkennbar
+        let f = if size <= 24 { 0.58 } else if size <= 48 { 0.48 } else { 0.42 };
         let b = ((size as f32) * f).round() as u32;
-        let badge = render(&cat, b);
-        let x = 0;
-        let y = size as i32 - b as i32;
-        page.draw_pixmap(x, y, badge.as_ref(), &resvg::tiny_skia::PixmapPaint::default(), resvg::tiny_skia::Transform::identity(), None);
+        let badge = render(&full, b);
+        page.draw_pixmap(0, (size - b) as i32, badge.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         if size == 256 {
             page.save_png(assets.join("pdf-document-256.png")).unwrap();
         }
-        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-        for p in page.pixels() {
-            let c = p.demultiply();
-            rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
-        }
-        dir.add_entry(ico::IconDirEntry::encode(&ico::IconImage::from_rgba_data(size, size, rgba)).unwrap());
+        dir.add_entry(ico_entry(&page));
     }
     dir.write(std::fs::File::create(assets.join("pdf-document.ico")).unwrap()).unwrap();
 
-    // Play Store: 512×512, randlos (Google rundet selbst ab)
-    let play_svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#c62828"/><g transform="translate(256 262) scale(0.80) translate(-256 -256)">{inner}</g></svg>"##
-    );
+    // Android-Monochrom-Ebene: aus der Vordergrund-Ebene alles Rote durchsichtig machen.
+    // Übrig bleiben Katze/Rahmen, Blatt und die Schrift „PDF“ (das rote Schild wird zum Loch).
+    let res = root.join("android/app/src/main/res");
+    for dpi in ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"] {
+        let d = res.join(format!("mipmap-{dpi}"));
+        let fg = Pixmap::load_png(d.join("ic_launcher_foreground.png")).expect("Vordergrund-PNG");
+        let mut mono = Pixmap::new(fg.width(), fg.height()).unwrap();
+        for (src, dst) in fg.pixels().iter().zip(mono.pixels_mut()) {
+            let c = src.demultiply();
+            let (r, g, b) = (c.red() as f32, c.green() as f32, c.blue() as f32);
+            // Abstand zum Icon-Rot #C62828, weich ausgeblendet (Kantenglättung bleibt erhalten)
+            let dist = ((r - 198.0).powi(2) + (g - 40.0).powi(2) + (b - 40.0).powi(2)).sqrt();
+            let keep = ((dist - 40.0) / 60.0).clamp(0.0, 1.0);
+            let a = (c.alpha() as f32 * keep).round() as u8;
+            *dst = resvg::tiny_skia::ColorU8::from_rgba(255, 255, 255, a).premultiply();
+        }
+        mono.save_png(d.join("ic_launcher_monochrome.png")).unwrap();
+    }
+
+    // Play Store: Feature-Grafik 1024×500 (Deutsch/Englisch) mit dem App-Icon links
     let store = root.join("android/store");
-    std::fs::create_dir_all(&store).unwrap();
-    render(&tree(&play_svg), 512).save_png(store.join("playstore-icon-512.png")).unwrap();
-    // Feature-Grafik 1024×500 (Deutsch/Englisch)
     let tpl = std::fs::read_to_string(store.join("feature-template.svg")).expect("feature-template.svg");
     for (lang, l1, l2) in [
         ("de", "PDFs ansehen, markieren, beschriften –", "sortieren und zusammenfügen."),
@@ -106,11 +82,11 @@ fn main() {
     ] {
         let svg = tpl.replace("{LINE1}", l1).replace("{LINE2}", l2);
         let t = tree(&svg);
-        let mut pm = resvg::tiny_skia::Pixmap::new(1024, 500).unwrap();
-        resvg::render(&t, resvg::tiny_skia::Transform::identity(), &mut pm.as_mut());
+        let mut pm = Pixmap::new(1024, 500).unwrap();
+        resvg::render(&t, Transform::identity(), &mut pm.as_mut());
         let icon = render(&full, 236);
-        pm.draw_pixmap(70, 132, icon.as_ref(), &resvg::tiny_skia::PixmapPaint::default(), resvg::tiny_skia::Transform::identity(), None);
+        pm.draw_pixmap(70, 132, icon.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         pm.save_png(store.join(format!("feature-graphic-{lang}.png"))).unwrap();
     }
-    println!("Icons geschrieben.");
+    println!("Abgeleitete Grafiken geschrieben.");
 }
