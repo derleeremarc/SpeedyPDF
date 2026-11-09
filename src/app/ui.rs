@@ -210,6 +210,14 @@ fn vsep(ui: &mut Ui) {
 
 pub fn setup_style(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Light);
+    if platform::TOUCH {
+        // Ein Finger wackelt beim Tippen mehr als eine Maus: sonst wird aus einem Tipp
+        // (und damit aus einem Doppeltipp) schnell ein Ziehen.
+        ctx.options_mut(|o| {
+            o.input_options.max_click_dist = 16.0;
+            o.input_options.max_double_click_delay = 0.5;
+        });
+    }
     ctx.style_mut_of(egui::Theme::Light, |s| {
         s.spacing.item_spacing = vec2(6.0, 4.0);
         s.spacing.button_padding = vec2(8.0, 5.0);
@@ -563,9 +571,10 @@ impl SpeedyApp {
                     (Some(Tool::Select), IC_SELECT),
                     (Some(Tool::Highlight), IC_HIGHLIGHT),
                     (Some(Tool::Text), IC_TEXT),
-                    (None, IC_IMAGE),
                     (Some(Tool::Pen), IC_PEN),
                     (Some(Tool::Whiteout), IC_ERASE),
+                    // „Bild einfügen“ ist eine Aktion, kein Werkzeug – daher ganz hinten
+                    (None, IC_IMAGE),
                 ];
                 let w = (ui.available_width() - 5.0 * 4.0) / 6.0;
                 ui.horizontal(|ui| {
@@ -1784,11 +1793,25 @@ impl SpeedyApp {
                     open_page = Some(i);
                 }
                 if resp.drag_started() {
-                    if !self.page_sel.contains(&i) {
-                        self.page_sel.clear();
-                        self.page_sel.insert(i);
+                    // Touch: wie lange lag der Finger still, bevor er sich bewegt hat?
+                    let held = ctx.input(|i| i.pointer.press_start_time().map(|t| i.time - t)).unwrap_or(0.0);
+                    if platform::TOUCH && held < 0.35 {
+                        // kurzes Wischen = scrollen (nur senkrecht)
+                        self.org_scroll = true;
+                    } else {
+                        if !self.page_sel.contains(&i) {
+                            self.page_sel.clear();
+                            self.page_sel.insert(i);
+                        }
+                        self.page_drag = Some(self.page_sel.iter().copied().collect());
                     }
-                    self.page_drag = Some(self.page_sel.iter().copied().collect());
+                }
+                if self.org_scroll && resp.dragged() {
+                    let dy = resp.drag_delta().y;
+                    ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+                }
+                if resp.drag_stopped() {
+                    self.org_scroll = false;
                 }
                 resp.context_menu(|ui| {
                     if !self.page_sel.contains(&i) {

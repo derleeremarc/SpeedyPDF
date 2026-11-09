@@ -278,6 +278,8 @@ pub struct SpeedyApp {
     pw_dlg: Option<PwDlg>,
     /// laufende Word-Umwandlungen
     converting: usize,
+    /// Seitenübersicht (Touch): aktuelles Wischen scrollt statt Seiten zu verschieben
+    org_scroll: bool,
     clip: Option<Clip>,
     about: bool,
 
@@ -371,6 +373,7 @@ impl SpeedyApp {
             password: None,
             pw_dlg: None,
             converting: 0,
+            org_scroll: false,
             clip: None,
             about: false,
             em_factor,
