@@ -280,6 +280,8 @@ pub struct SpeedyApp {
     converting: usize,
     /// Seitenübersicht (Touch): aktuelles Wischen scrollt statt Seiten zu verschieben
     org_scroll: bool,
+    /// Seitenübersicht (Touch): Verschiebemodus statt Auswahlmodus
+    org_move: bool,
     clip: Option<Clip>,
     about: bool,
 
@@ -374,6 +376,7 @@ impl SpeedyApp {
             pw_dlg: None,
             converting: 0,
             org_scroll: false,
+            org_move: false,
             clip: None,
             about: false,
             em_factor,

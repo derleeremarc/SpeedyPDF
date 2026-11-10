@@ -78,6 +78,12 @@ icon!(IC_LOCK, "\u{E72E}", "\u{E897}");
 icon!(IC_UNLOCK, "\u{E785}", "\u{E898}");
 icon!(IC_SEND, "\u{E8A7}", "\u{E89E}");
 icon!(IC_CONVERT, "\u{EA90}", "\u{E415}");
+icon!(IC_MOVE, "\u{E7C2}", "\u{E89F}");
+icon!(IC_ARROW_UP, "\u{E74A}", "\u{E5D8}");
+icon!(IC_ARROW_DOWN, "\u{E74B}", "\u{E5DB}");
+icon!(IC_TO_TOP, "\u{E74A}", "\u{E25A}");
+icon!(IC_TO_BOTTOM, "\u{E74B}", "\u{E258}");
+icon!(IC_SELECT_ALL, "\u{E8B3}", "\u{E162}");
 
 /// Beschriftung „In PDF umwandeln“ (Android: nur Bilder).
 fn convert_label(menu: bool) -> &'static str {
@@ -864,6 +870,7 @@ impl SpeedyApp {
     fn toggle_organize(&mut self) {
         self.finish_editing();
         self.page_drag = None;
+        self.org_move = false;
         if self.view == View::Organize {
             self.view = View::Read;
             if let Some(&first) = self.page_sel.iter().next() {
@@ -1621,7 +1628,109 @@ impl SpeedyApp {
         pick
     }
 
+    /// Seiten umordnen; die Auswahl wandert mit den Seiten mit.
+    fn reorder_keep_sel(&mut self, order: Vec<usize>) {
+        let new_pos: std::collections::BTreeSet<usize> =
+            self.page_sel.iter().filter_map(|m| order.iter().position(|o| o == m)).collect();
+        self.page_op(PageOp::Reorder(order));
+        self.page_sel = new_pos;
+    }
+
+    /// Handy: Seitenübersicht mit Auswahlmodus (Standard) und Verschiebemodus.
+    fn organize_actions_touch(&mut self, ui: &mut Ui) {
+        let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+        let sel: Vec<usize> = self.page_sel.iter().copied().collect();
+        let has = !sel.is_empty();
+        let mut op = None;
+        let mut transfer = None;
+        if self.org_move {
+            let first = sel.first().copied().unwrap_or(0);
+            let last = sel.last().copied().unwrap_or(0);
+            ui.add_enabled_ui(has, |ui| {
+                if ui.add_enabled(first > 0, Button::new(il(IC_TO_TOP, t("Anfang", "Start")))).clicked() {
+                    op = Some(PageOp::Reorder(move_order(n, &sel, 0)));
+                }
+                if ui.add_enabled(first > 0, Button::new(il(IC_ARROW_UP, t("Hoch", "Up")))).clicked() {
+                    op = Some(PageOp::Reorder(move_order(n, &sel, first - 1)));
+                }
+                if ui.add_enabled(last + 1 < n, Button::new(il(IC_ARROW_DOWN, t("Runter", "Down")))).clicked() {
+                    op = Some(PageOp::Reorder(move_order(n, &sel, last + 2)));
+                }
+                if ui.add_enabled(last + 1 < n, Button::new(il(IC_TO_BOTTOM, t("Ende", "End")))).clicked() {
+                    op = Some(PageOp::Reorder(move_order(n, &sel, n)));
+                }
+                ui.menu_button(il(IC_SEND, t("In Tab", "To tab")), |ui| {
+                    transfer = self.tab_target_items(ui, sel.len());
+                });
+            });
+            if ui.button(il(IC_SORT, t("Umkehren", "Reverse"))).clicked() {
+                op = Some(PageOp::Reorder((0..n).rev().collect()));
+            }
+            let done = Button::new(il_c(IC_CHECK, t("Fertig", "Done"), Color32::WHITE)).fill(RED);
+            if ui.add(done).clicked() {
+                self.org_move = false;
+            }
+        } else {
+            ui.menu_button(il(IC_ROTATE, t("Drehen", "Rotate")), |ui| {
+                ui.add_enabled_ui(has, |ui| {
+                    if ui.button(il(IC_ROTATE, t("Auswahl rechts drehen", "Rotate selection right"))).clicked() {
+                        op = Some(PageOp::Rotate(sel.clone(), true));
+                    }
+                    if ui.button(il(IC_ROTATE, t("Auswahl links drehen", "Rotate selection left"))).clicked() {
+                        op = Some(PageOp::Rotate(sel.clone(), false));
+                    }
+                });
+                ui.separator();
+                if ui.button(il(IC_ROTATE, t("Alle Seiten rechts drehen", "Rotate all pages right"))).clicked() {
+                    op = Some(PageOp::Rotate((0..n).collect(), true));
+                }
+                if ui.button(il(IC_ROTATE, t("Alle Seiten links drehen", "Rotate all pages left"))).clicked() {
+                    op = Some(PageOp::Rotate((0..n).collect(), false));
+                }
+            });
+            if ui.add_enabled(has && sel.len() < n, Button::new(il(IC_DELETE, t("Löschen", "Delete")))).clicked() {
+                op = Some(PageOp::Delete(sel.clone()));
+            }
+            let at = sel.last().map(|l| l + 1).unwrap_or(n);
+            if ui.button(il(IC_ADD, t("Leere Seite", "Blank page"))).clicked() {
+                op = Some(PageOp::InsertBlank(at));
+            }
+            if ui.button(il(IC_FOLDER_ADD, t("PDF einfügen", "Insert PDF"))).clicked() {
+                op = Some(PageOp::InsertPdf(at));
+            }
+            let all = sel.len() == n;
+            if ui.button(il(IC_SELECT_ALL, if all { t("Keine", "None") } else { t("Alle", "All") })).clicked() {
+                self.page_sel = if all { Default::default() } else { (0..n).collect() };
+            }
+            let mv = Button::new(il_c(IC_MOVE, t("Verschieben", "Move"), Color32::WHITE)).fill(RED);
+            if ui.add(mv).clicked() {
+                self.org_move = true;
+                if self.page_sel.is_empty() {
+                    self.page_sel.insert(self.current_page.min(n.saturating_sub(1)));
+                }
+            }
+        }
+        if let Some((target, mv)) = transfer {
+            self.transfer_pages(target, sel, mv);
+            return;
+        }
+        match op {
+            Some(PageOp::Reorder(order)) => self.reorder_keep_sel(order),
+            Some(op) => {
+                let deleting = matches!(op, PageOp::Delete(_));
+                self.page_op(op);
+                if deleting {
+                    self.page_sel.clear();
+                }
+            }
+            None => {}
+        }
+    }
+
     fn organize_actions(&mut self, ui: &mut Ui) {
+        if platform::TOUCH {
+            return self.organize_actions_touch(ui);
+        }
         let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
         let sel: Vec<usize> = self.page_sel.iter().copied().collect();
         let has = !sel.is_empty();
@@ -1723,6 +1832,14 @@ impl SpeedyApp {
             let width = cols as f32 * cell.x;
             let (area, _) = ui.allocate_exact_size(vec2(avail, rows as f32 * cell.y + 48.0), Sense::hover());
             let left = area.min.x + ((avail - width) / 2.0).max(10.0);
+            if platform::TOUCH {
+                let hint = if self.org_move {
+                    t("Seiten ziehen oder mit den Pfeilen verschieben", "Drag pages or use the arrows to move them")
+                } else {
+                    t("Antippen = auswählen · Doppeltippen = öffnen", "Tap = select · double-tap = open")
+                };
+                ui.painter().text(pos2(area.center().x, area.min.y + 12.0), Align2::CENTER_CENTER, hint, FontId::proportional(12.0), DESK_TEXT);
+            }
             let mut budget = 3;
             for i in 0..n {
                 let (r, c) = (i / cols, i % cols);
@@ -1777,7 +1894,12 @@ impl SpeedyApp {
                 }
                 if resp.clicked() {
                     let m = ctx.input(|i| i.modifiers);
-                    if m.command {
+                    if platform::TOUCH {
+                        // Handy: Antippen schaltet die Auswahl um (ein Doppeltipp hebt sich so wieder auf)
+                        if !self.page_sel.remove(&i) {
+                            self.page_sel.insert(i);
+                        }
+                    } else if m.command {
                         if !self.page_sel.remove(&i) {
                             self.page_sel.insert(i);
                         }
@@ -1794,8 +1916,8 @@ impl SpeedyApp {
                 }
                 if resp.drag_started() {
                     // Touch: wie lange lag der Finger still, bevor er sich bewegt hat?
-                    let held = ctx.input(|i| i.pointer.press_start_time().map(|t| i.time - t)).unwrap_or(0.0);
-                    if platform::TOUCH && held < 0.35 {
+                    // Touch: Wischen scrollt, nur im Verschiebemodus werden Seiten gezogen
+                    if platform::TOUCH && !self.org_move {
                         // kurzes Wischen = scrollen (nur senkrecht)
                         self.org_scroll = true;
                     } else {
@@ -1813,7 +1935,8 @@ impl SpeedyApp {
                 if resp.drag_stopped() {
                     self.org_scroll = false;
                 }
-                resp.context_menu(|ui| {
+                // Touch braucht kein Kontextmenü (langes Drücken öffnete es ungewollt)
+                if !platform::TOUCH { resp.context_menu(|ui| {
                     if !self.page_sel.contains(&i) {
                         self.page_sel.clear();
                         self.page_sel.insert(i);
@@ -1845,7 +1968,7 @@ impl SpeedyApp {
                         ctx_op = Some(PageOp::Delete(sel.clone()));
                         ui.close();
                     }
-                });
+                }); }
             }
             if self.page_drag.is_some() {
                 if let Some(p) = pointer.filter(|p| !self.over_other_tab(*p)) {
