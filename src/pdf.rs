@@ -163,6 +163,131 @@ pub fn page_chars(doc: &Doc, idx: usize, info: &PageInfo) -> Vec<PageChar> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Text direkt bearbeiten (einzelne Zeilen ersetzen)
+
+/// Eine Zeile vorhandenen Texts: benachbarte Textobjekte mit gleicher Grundlinie.
+#[derive(Clone, Debug)]
+pub struct TextLine {
+    /// Indizes der Textobjekte auf der Seite, von links nach rechts
+    pub objs: Vec<usize>,
+    /// Anzeige-Rechteck
+    pub rect: Rect,
+    pub text: String,
+    /// Schriftgröße in Anzeige-Punkt
+    pub size: f32,
+    pub color: Color32,
+    pub bold: bool,
+}
+
+/// Schriftstil eines Textobjekts, abgebildet auf die PDF-Standardschriften.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FontStyle {
+    serif: bool,
+    mono: bool,
+    bold: bool,
+    italic: bool,
+}
+
+impl FontStyle {
+    fn of(font: &PdfFont) -> FontStyle {
+        let name = font.name().to_lowercase();
+        let has = |keys: &[&str]| keys.iter().any(|k| name.contains(k));
+        let bold = has(&["bold", "black", "heavy", "semibold", "demi"])
+            || font.weight().ok().is_some_and(|w| {
+                matches!(w, PdfFontWeight::Weight600 | PdfFontWeight::Weight700Bold | PdfFontWeight::Weight800 | PdfFontWeight::Weight900)
+            });
+        let italic = has(&["italic", "oblique"]) || font.is_italic();
+        let mono = has(&["courier", "mono", "consol"]) || font.is_fixed_pitch();
+        let sans = has(&["sans", "arial", "helvetica", "verdana", "calibri", "segoe", "roboto", "liberation s"]);
+        let serif = !mono && !sans && (has(&["times", "serif", "georgia", "garamond", "cambria", "book", "minion", "palatino"]) || font.is_serif());
+        FontStyle { serif, mono, bold, italic }
+    }
+
+    fn token(self, fonts: &mut PdfFonts) -> PdfFontToken {
+        match (self.mono, self.serif, self.bold, self.italic) {
+            (true, _, false, false) => fonts.courier(),
+            (true, _, true, false) => fonts.courier_bold(),
+            (true, _, false, true) => fonts.courier_oblique(),
+            (true, _, true, true) => fonts.courier_bold_oblique(),
+            (false, true, false, false) => fonts.times_roman(),
+            (false, true, true, false) => fonts.times_bold(),
+            (false, true, false, true) => fonts.times_italic(),
+            (false, true, true, true) => fonts.times_bold_italic(),
+            (false, false, false, false) => fonts.helvetica(),
+            (false, false, true, false) => fonts.helvetica_bold(),
+            (false, false, false, true) => fonts.helvetica_oblique(),
+            (false, false, true, true) => fonts.helvetica_bold_oblique(),
+        }
+    }
+}
+
+/// Lässt sich der Text mit den Standardschriften (WinAnsi-Kodierung) darstellen?
+fn win_ansi(s: &str) -> bool {
+    const EXTRA: &str = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ";
+    s.chars().all(|c| (c as u32) < 0x80 || (0xA0..=0xFF).contains(&(c as u32)) || EXTRA.contains(c))
+}
+
+/// Alle bearbeitbaren Textzeilen einer Seite.
+pub fn text_lines(doc: &Doc, idx: usize, info: &PageInfo) -> Vec<TextLine> {
+    let Ok(page) = doc.pages().get(idx as PdfPageIndex) else { return Vec::new() };
+    let Ok(tp) = page.text() else { return Vec::new() };
+    struct Piece {
+        i: usize,
+        r: Rect,
+        text: String,
+        size: f32,
+        color: Color32,
+        bold: bool,
+    }
+    let mut pieces = Vec::new();
+    for (i, obj) in page.objects().iter().enumerate() {
+        let Some(t) = obj.as_text_object() else { continue };
+        let text = tp.for_object(t).replace('\u{a0}', " ");
+        if text.trim().is_empty() {
+            continue;
+        }
+        let Ok(q) = obj.bounds() else { continue };
+        let r = disp_rect(info, q.to_rect());
+        if r.width() <= 0.0 || r.height() <= 0.0 {
+            continue;
+        }
+        let mut size = t.scaled_font_size().value * info.to_disp.scale();
+        if !(size > r.height() * 0.6 && size < r.height() * 3.0) {
+            size = r.height();
+        }
+        let color = obj.fill_color().map(|c| Color32::from_rgb(c.red(), c.green(), c.blue())).unwrap_or(Color32::BLACK);
+        let bold = FontStyle::of(&t.font()).bold;
+        pieces.push(Piece { i, r, text, size, color, bold });
+    }
+    pieces.sort_by(|a, b| a.r.min.x.total_cmp(&b.r.min.x));
+    let mut lines: Vec<TextLine> = Vec::new();
+    for p in pieces {
+        let cy = p.r.center().y;
+        let found = lines.iter_mut().rev().find(|l| {
+            let s = l.size.min(p.size);
+            let gap = p.r.min.x - l.rect.max.x;
+            (l.rect.center().y - cy).abs() < s * 0.35 && gap < s * 1.1 && gap > -s * 0.6
+        });
+        match found {
+            Some(l) => {
+                let gap = p.r.min.x - l.rect.max.x;
+                if gap > l.size * 0.15 && !l.text.ends_with(' ') && !p.text.starts_with(' ') {
+                    l.text.push(' ');
+                }
+                l.text.push_str(&p.text);
+                l.rect = l.rect.union(p.r);
+                l.objs.push(p.i);
+            }
+            None => lines.push(TextLine { objs: vec![p.i], rect: p.r, text: p.text, size: p.size, color: p.color, bold: p.bold }),
+        }
+    }
+    for l in &mut lines {
+        l.text = l.text.trim().to_string();
+    }
+    lines
+}
+
 /// Bild-Objekt der PDF an einer Anzeige-Position (oberstes zuerst).
 pub fn image_at(doc: &Doc, idx: usize, info: &PageInfo, p: Pos2) -> Option<image::RgbaImage> {
     let page = doc.pages().get(idx as PdfPageIndex).ok()?;
@@ -671,6 +796,54 @@ impl Document {
         Ok(n as usize)
     }
 
+    /// Eine Textzeile ersetzen: die Textobjekte `objs` werden entfernt und der neue Text
+    /// mit Lage, Größe und Farbe des ersten Objekts eingesetzt – in der passenden
+    /// PDF-Standardschrift (Helvetica/Times/Courier), bei Sonderzeichen in Arial.
+    pub fn replace_text(&mut self, page_idx: usize, objs: &[usize], new_text: &str) -> Result<(), String> {
+        let err = |e: PdfiumError| format!("{e:?}");
+        let mut objs = objs.to_vec();
+        let first = *objs.first().ok_or_else(|| "keine Textobjekte".to_string())?;
+        let (matrix, size, color, style, render_mode) = {
+            let page = self.doc.pages().get(page_idx as PdfPageIndex).map_err(err)?;
+            let obj = page.objects().get(first).map_err(err)?;
+            let t = obj.as_text_object().ok_or_else(|| "kein Textobjekt".to_string())?;
+            for &i in &objs {
+                if page.objects().get(i).ok().and_then(|o| o.as_text_object().map(|_| ())).is_none() {
+                    return Err(crate::i18n::t("Der Text hat sich verändert.", "The text has changed.").into());
+                }
+            }
+            let style = FontStyle::of(&t.font());
+            let res = (obj.matrix().map_err(err)?, t.unscaled_font_size(), obj.fill_color().unwrap_or(PdfColor::BLACK), style, t.render_mode());
+            res
+        };
+        let text = new_text.trim_end();
+        let font = if win_ansi(text) {
+            Some(style.token(self.doc.fonts_mut()))
+        } else {
+            font_bytes(style.bold).and_then(|b| self.doc.fonts_mut().load_true_type_from_bytes(b, true).ok())
+        };
+        let font = font.unwrap_or_else(|| style.token(self.doc.fonts_mut()));
+        let mut page = self.doc.pages().get(page_idx as PdfPageIndex).map_err(err)?;
+        objs.sort_unstable();
+        objs.dedup();
+        for &i in objs.iter().rev() {
+            page.objects_mut().remove_object_at_index(i).map_err(err)?;
+        }
+        if !text.trim().is_empty() {
+            let mut t = PdfPageTextObject::new(&self.doc, text, font, size).map_err(err)?;
+            if render_mode != PdfPageTextRenderMode::Unknown {
+                let _ = t.set_render_mode(render_mode);
+            }
+            let mut obj = PdfPageObject::from(t);
+            obj.set_fill_color(color).map_err(err)?;
+            obj.apply_matrix(matrix).map_err(err)?; // neues Objekt: Einheitsmatrix
+            // an der Stelle des ersten Objekts einsetzen, damit die Stapelreihenfolge bleibt
+            page.objects_mut().insert_object_at_index(objs[0], obj).map_err(err)?;
+        }
+        drop(page);
+        self.commit()
+    }
+
     pub fn insert_blank(&mut self, at: usize) -> Result<(), String> {
         let size = self.pages.get(at.saturating_sub(1)).map(|p| p.size).unwrap_or(Vec2::new(595.0, 842.0));
         let paper = PdfPagePaperSize::Custom(PdfPoints::new(size.x), PdfPoints::new(size.y));
@@ -779,6 +952,49 @@ mod render_check {
 #[cfg(test)]
 mod reorder_tests {
     use super::*;
+
+    /// Textzeile erkennen und ersetzen: Lage bleibt, Umlaute funktionieren.
+    #[test]
+    fn replace_text_line() {
+        init().unwrap();
+        let mut doc = pdfium().create_new_pdf().unwrap();
+        let font = doc.fonts_mut().helvetica();
+        let bold = doc.fonts_mut().helvetica_bold();
+        {
+            let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4()).unwrap();
+            let o = page.objects_mut();
+            o.create_text_object(PdfPoints::new(50.0), PdfPoints::new(700.0), "Seite", font, PdfPoints::new(12.0)).unwrap();
+            o.create_text_object(PdfPoints::new(84.0), PdfPoints::new(700.0), "3 von 5", font, PdfPoints::new(12.0)).unwrap();
+            o.create_text_object(PdfPoints::new(400.0), PdfPoints::new(700.0), "Total", bold, PdfPoints::new(12.0)).unwrap();
+            o.create_text_object(PdfPoints::new(50.0), PdfPoints::new(600.0), "Andere Zeile", font, PdfPoints::new(20.0)).unwrap();
+        }
+        let bytes = doc.save_to_bytes().unwrap();
+        drop(doc);
+        let mut d = Document::open(Arc::new(bytes), None, None).ok().unwrap();
+        let lines = text_lines(&d.doc, 0, &d.pages[0]);
+        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(texts.contains(&"Seite 3 von 5"), "{texts:?}");
+        assert!(texts.contains(&"Total") && texts.contains(&"Andere Zeile"), "{texts:?}");
+        let total = lines.iter().find(|l| l.text == "Total").unwrap();
+        assert!(total.bold);
+        let l = lines.iter().find(|l| l.text == "Seite 3 von 5").unwrap().clone();
+        assert_eq!(l.objs.len(), 2);
+        d.replace_text(0, &l.objs, "Seite 2 von 4 – Grüße").unwrap();
+        let lines2 = text_lines(&d.doc, 0, &d.pages[0]);
+        let n = lines2.iter().find(|x| x.text.starts_with("Seite 2")).expect("neue Zeile");
+        assert_eq!(n.text, "Seite 2 von 4 – Grüße");
+        assert!((n.rect.min.x - l.rect.min.x).abs() < 1.0 && (n.rect.center().y - l.rect.center().y).abs() < 2.0, "{:?} vs {:?}", n.rect, l.rect);
+        assert!(lines2.iter().any(|x| x.text == "Total") && lines2.iter().any(|x| x.text == "Andere Zeile"));
+        // Zeichen außerhalb von WinAnsi → eingebettete Schrift
+        let t = lines2.iter().find(|x| x.text == "Total").unwrap().clone();
+        d.replace_text(0, &t.objs, "Total → 15 Ω").unwrap();
+        let lines3 = text_lines(&d.doc, 0, &d.pages[0]);
+        assert!(lines3.iter().any(|x| x.text == "Total → 15 Ω"), "{:?}", lines3.iter().map(|l| &l.text).collect::<Vec<_>>());
+        // Leeren entfernt die Zeile
+        let a = lines3.iter().find(|x| x.text == "Andere Zeile").unwrap().clone();
+        d.replace_text(0, &a.objs, "  ").unwrap();
+        assert!(!text_lines(&d.doc, 0, &d.pages[0]).iter().any(|x| x.text == "Andere Zeile"));
+    }
 
     fn make(n: usize, tag: &str) -> Vec<u8> {
         init().unwrap();
@@ -1042,5 +1258,43 @@ mod demo {
             let name = if de { "Offerte-Garten.pdf" } else { "Garden-Quote.pdf" };
             std::fs::write(out.join(name), doc.save_to_bytes().unwrap()).unwrap();
         }
+    }
+}
+
+/// Manuell: `SPEEDY_EDIT_PDF=… SPEEDY_EDIT_FROM=… SPEEDY_EDIT_TO=… cargo test edit_real -- --ignored --nocapture`
+#[cfg(test)]
+mod edit_real_tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn edit_real() {
+        init().unwrap();
+        let path = std::env::var("SPEEDY_EDIT_PDF").unwrap();
+        let page: usize = std::env::var("SPEEDY_EDIT_PAGE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let from = std::env::var("SPEEDY_EDIT_FROM").unwrap_or_default();
+        let to = std::env::var("SPEEDY_EDIT_TO").unwrap_or_default();
+        let out = std::env::var("SPEEDY_TEST_OUT").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+        let mut d = Document::open(Arc::new(std::fs::read(&path).unwrap()), None, None).ok().unwrap();
+        let lines = text_lines(&d.doc, page, &d.pages[page]);
+        for l in &lines {
+            println!("{:>3} objs {:6.1},{:6.1} {:5.1}pt {:?} {}", l.objs.len(), l.rect.min.x, l.rect.min.y, l.size, l.bold, l.text);
+        }
+        render_page(&d.doc, page, 1200, false).map(|c| save(&c, &out.join("edit-before.png")));
+        if let Some(l) = lines.iter().find(|l| !from.is_empty() && l.text.contains(&from)) {
+            let new = l.text.replace(&from, &to);
+            d.replace_text(page, &l.objs, &new).unwrap();
+            println!("ersetzt: {} -> {}", l.text, new);
+            render_page(&d.doc, page, 1200, false).map(|c| save(&c, &out.join("edit-after.png")));
+            std::fs::write(out.join("edit-after.pdf"), d.bytes.as_slice()).unwrap();
+        }
+    }
+
+    fn save(c: &ColorImage, p: &std::path::Path) {
+        let mut raw = Vec::with_capacity(c.pixels.len() * 4);
+        for px in &c.pixels {
+            raw.extend_from_slice(&px.to_array());
+        }
+        image::RgbaImage::from_raw(c.size[0] as u32, c.size[1] as u32, raw).unwrap().save(p).unwrap();
     }
 }

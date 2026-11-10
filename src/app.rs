@@ -38,6 +38,8 @@ enum Tool {
     Text,
     Pen,
     Whiteout,
+    /// vorhandenen Text der PDF ändern (zeilenweise)
+    EditText,
 }
 
 impl Tool {
@@ -54,6 +56,10 @@ impl Tool {
             Tool::Text => t("Auf die Seite klicken und lostippen.", "Click on the page and start typing."),
             Tool::Pen => t("Mit gedrückter Maustaste zeichnen.", "Hold the mouse button to draw."),
             Tool::Whiteout => t("Rechteck aufziehen, um Inhalte weiß abzudecken.", "Drag a rectangle to cover content with white."),
+            Tool::EditText => t(
+                "Auf eine Textzeile der PDF klicken, ändern und mit Enter übernehmen (Esc bricht ab).",
+                "Click a line of text in the PDF, change it and press Enter (Esc cancels).",
+            ),
         }
     }
 }
@@ -76,6 +82,14 @@ struct PwDlg {
     new: String,
     repeat: String,
     focused: bool,
+}
+
+/// Laufende Bearbeitung einer Textzeile der PDF
+struct LineEdit {
+    page: usize,
+    line: pdf::TextLine,
+    text: String,
+    focus: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -179,6 +193,8 @@ enum PageOp {
     InsertBlank(usize),
     /// Passwort setzen/ändern (`Some`) oder entfernen (`None`)
     Password(Option<String>),
+    /// Textzeile ersetzen: Seite, Textobjekte, neuer Text
+    EditText(usize, Vec<usize>, String),
 }
 
 /// Reihenfolge, wenn die Seiten `moving` vor die (alte) Position `before` verschoben werden.
@@ -262,6 +278,9 @@ pub struct SpeedyApp {
     textures: HashMap<usize, PageTex>,
     thumbs: HashMap<usize, TextureHandle>,
     chars: HashMap<usize, Arc<Vec<PageChar>>>,
+    /// bearbeitbare Textzeilen je Seite
+    lines: HashMap<usize, Arc<Vec<pdf::TextLine>>>,
+    line_edit: Option<LineEdit>,
     image_tex: HashMap<u64, TextureHandle>,
 
     selection: Option<TextSel>,
@@ -362,6 +381,8 @@ impl SpeedyApp {
             textures: HashMap::new(),
             thumbs: HashMap::new(),
             chars: HashMap::new(),
+            lines: HashMap::new(),
+            line_edit: None,
             image_tex: HashMap::new(),
             selection: None,
             selected_item: None,
@@ -507,6 +528,8 @@ impl SpeedyApp {
         self.thumbs.clear();
         self.grid_thumbs.clear();
         self.chars.clear();
+        self.lines.clear();
+        self.line_edit = None;
         self.search.results.clear();
         self.search.done_query.clear();
         t
@@ -772,6 +795,7 @@ impl SpeedyApp {
         self.grid_thumbs.clear();
         self.page_sel.clear();
         self.chars.clear();
+        self.lines.clear();
         self.selection = None;
         self.search.done_query.clear();
         self.search.results.clear();
@@ -1059,6 +1083,7 @@ impl SpeedyApp {
         self.items = snap.items;
         self.selected_item = None;
         self.editing = None;
+        self.line_edit = None;
         self.dirty = true;
     }
 
@@ -1127,6 +1152,7 @@ impl SpeedyApp {
                     }
                 }
             }),
+            PageOp::EditText(page, objs, text) => doc.replace_text(page, &objs, &text),
             PageOp::Password(pw) => {
                 let removing = pw.is_none();
                 doc.set_password(pw).map(|_| {
@@ -1156,6 +1182,57 @@ impl SpeedyApp {
 
     // -----------------------------------------------------------------------
     // Hilfen
+
+    fn page_lines(&mut self, i: usize) -> Arc<Vec<pdf::TextLine>> {
+        if let Some(c) = self.lines.get(&i) {
+            return c.clone();
+        }
+        let c = match &self.doc {
+            Some(d) if i < d.page_count() => Arc::new(pdf::text_lines(&d.doc, i, &d.pages[i])),
+            _ => Arc::new(Vec::new()),
+        };
+        self.lines.insert(i, c.clone());
+        c
+    }
+
+    /// Textzeile unter einem Punkt (kleinste zuerst, falls sich Zeilen überlappen).
+    fn line_at(&mut self, page: usize, p: Pos2) -> Option<pdf::TextLine> {
+        let tol = if platform::TOUCH { 6.0 / self.zoom } else { 1.5 };
+        self.page_lines(page)
+            .iter()
+            .filter(|l| l.rect.expand(tol).contains(p))
+            .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+            .cloned()
+    }
+
+    fn start_line_edit(&mut self, page: usize, p: Pos2) {
+        match self.line_at(page, p) {
+            Some(line) => {
+                self.status.clear();
+                self.line_edit = Some(LineEdit { page, text: line.text.clone(), line, focus: true });
+            }
+            None => {
+                self.status = if self.page_lines(page).is_empty() {
+                    t(
+                        "Auf dieser Seite gibt es keinen änderbaren Text (z. B. gescannte Seite).",
+                        "There is no editable text on this page (e.g. a scanned page).",
+                    )
+                } else {
+                    t("Hier ist kein Text – auf eine umrahmte Zeile tippen.", "No text here – tap one of the outlined lines.")
+                }
+                .into();
+            }
+        }
+    }
+
+    /// Zeilenbearbeitung beenden; `apply` = Änderung in die PDF schreiben.
+    fn finish_line_edit(&mut self, apply: bool) {
+        let Some(le) = self.line_edit.take() else { return };
+        let text = le.text.trim_end().to_string();
+        if apply && text != le.line.text {
+            self.page_op(PageOp::EditText(le.page, le.line.objs, text));
+        }
+    }
 
     fn page_chars(&mut self, i: usize) -> Arc<Vec<PageChar>> {
         if let Some(c) = self.chars.get(&i) {
@@ -1277,6 +1354,7 @@ impl SpeedyApp {
     }
 
     fn finish_editing(&mut self) {
+        self.finish_line_edit(true);
         if let Some(id) = self.editing.take() {
             if let Some(Item { kind: Kind::Text { text, .. }, .. }) = self.item(id) {
                 if text.trim().is_empty() {
@@ -1901,6 +1979,8 @@ impl SpeedyApp {
                 Some(Tool::Pen)
             } else if i.key_pressed(Key::W) {
                 Some(Tool::Whiteout)
+            } else if i.key_pressed(Key::E) {
+                Some(Tool::EditText)
             } else {
                 None
             }
@@ -1967,7 +2047,7 @@ impl SpeedyApp {
             for e in &events {
                 if let egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, .. } = e {
                     if *pressed {
-                        self.flick_start = (self.viewport.contains(*pos) && self.tool == Tool::Select).then_some((*pos, now));
+                        self.flick_start = (self.viewport.contains(*pos) && matches!(self.tool, Tool::Select | Tool::EditText)).then_some((*pos, now));
                     } else if let Some((p0, t0)) = self.flick_start.take() {
                         let d = *pos - p0;
                         let dt = (now - t0).max(1.0 / 60.0) as f32;
@@ -2030,6 +2110,7 @@ impl SpeedyApp {
             self.interact(ui, &resp, &rects, origin);
             self.paint_drag_preview(&painter, &rects, origin);
             self.text_editor(ui, &rects, origin);
+            self.line_editor(ui, &rects, origin);
         });
         let clamped = out.state.clamped_offset();
         // am Rand angekommen → Nachlaufen in dieser Richtung beenden
@@ -2180,6 +2261,22 @@ impl SpeedyApp {
             }
         }
 
+        // Text ändern: änderbare Zeilen dezent umrahmen, die bearbeitete Zeile abdecken
+        if self.tool == Tool::EditText {
+            let lines = self.page_lines(page);
+            let editing = self.line_edit.as_ref().filter(|le| le.page == page).map(|le| le.line.rect);
+            let hover = ui.ctx().pointer_hover_pos();
+            for l in lines.iter() {
+                let r = ts(l.rect).expand(2.0);
+                if Some(l.rect) == editing {
+                    continue;
+                }
+                let hot = !platform::TOUCH && hover.is_some_and(|h| r.contains(h));
+                let c = if hot { Color32::from_rgb(30, 110, 230) } else { Color32::from_rgba_unmultiplied(30, 110, 230, 70) };
+                painter.rect_stroke(r, 2.0, Stroke::new(1.0, c), StrokeKind::Outside);
+            }
+        }
+
         // Textauswahl
         if let Some(sel) = self.selection.filter(|s| s.page == page) {
             let chars = self.page_chars(page);
@@ -2258,6 +2355,13 @@ impl SpeedyApp {
                         }
                     }
                     Tool::Text => CursorIcon::Text,
+                    Tool::EditText => {
+                        if self.line_at(pi, p).is_some() {
+                            CursorIcon::Text
+                        } else {
+                            CursorIcon::Default
+                        }
+                    }
                     Tool::Pen | Tool::Whiteout => CursorIcon::Crosshair,
                 };
                 ctx.set_cursor_icon(icon);
@@ -2322,6 +2426,11 @@ impl SpeedyApp {
                         let hit = if self.tool == Tool::Select { self.item_at(pi, p) } else { None };
                         self.selected_item = hit;
                         self.selection = None;
+                    }
+                    Tool::EditText => {
+                        self.selected_item = None;
+                        self.selection = None;
+                        self.start_line_edit(pi, p);
                     }
                     Tool::Text => {
                         if let Some(id) = self.item_at(pi, p).filter(|id| matches!(self.item(*id).map(|i| &i.kind), Some(Kind::Text { .. }))) {
@@ -2401,6 +2510,13 @@ impl SpeedyApp {
                     Tool::Pen => Drag::Ink { page: pi, points: vec![p] },
                     Tool::Whiteout => Drag::Rect { page: pi, start: p, cur: p, highlight: false },
                     Tool::Text => Drag::None,
+                    Tool::EditText => {
+                        if platform::TOUCH {
+                            Drag::Scroll
+                        } else {
+                            Drag::None
+                        }
+                    }
                 };
             }
         }
@@ -2586,6 +2702,61 @@ impl SpeedyApp {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Eingabefeld über der Textzeile, die gerade geändert wird.
+    fn line_editor(&mut self, ui: &mut Ui, rects: &[Rect], origin: Pos2) {
+        if self.line_edit.is_some() && self.tool != Tool::EditText {
+            self.finish_line_edit(true);
+        }
+        let Some(le) = &mut self.line_edit else { return };
+        let Some(pr) = rects.get(le.page) else { return };
+        let z = self.zoom;
+        let size = (le.line.size * z).max(8.0);
+        let (color, bold) = (le.line.color, le.line.bold);
+        let page_min = origin + pr.min.to_vec2();
+        let orig = Rect::from_min_max(page_min + le.line.rect.min.to_vec2() * z, page_min + le.line.rect.max.to_vec2() * z);
+        let mut text = std::mem::take(&mut le.text);
+        let focus = std::mem::replace(&mut le.focus, false);
+        let g = self.layout_text(&text, size, color, bold);
+        let h = g.size().y.max(size * 1.25);
+        let w = orig.width().max(g.size().x) + size;
+        let rect = Rect::from_min_size(pos2(orig.min.x, orig.center().y - h / 2.0), vec2(w, h));
+        // Original abdecken, damit nur der neue Text zu sehen ist
+        ui.painter().rect_filled(orig.expand(1.5).union(rect), 2.0, Color32::WHITE);
+        ui.painter().rect_stroke(rect.expand(3.0), 2.0, Stroke::new(1.5, Color32::from_rgb(30, 110, 230)), StrokeKind::Outside);
+        let font = FontId::new(size, self.text_family(bold));
+        let r = ui.put(
+            rect,
+            TextEdit::singleline(&mut text)
+                .id(Id::unique("line_edit"))
+                .font(font)
+                .text_color(color)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .desired_width(f32::INFINITY)
+                .background_color(Color32::TRANSPARENT),
+        );
+        if !ui.clip_rect().contains_rect(rect.expand(8.0)) {
+            ui.scroll_to_rect(rect.expand(24.0), Some(Align::Center));
+        }
+        if let Some(le) = &mut self.line_edit {
+            le.text = text;
+        }
+        if focus {
+            r.request_focus();
+            return;
+        }
+        // Esc verbrauchen, sonst setzt die Tastaturbehandlung danach auch das Werkzeug zurück
+        let esc = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        if esc {
+            self.finish_line_edit(false);
+            ui.ctx().memory_mut(|m| m.stop_text_input());
+        } else if enter || !r.has_focus() {
+            self.finish_line_edit(true);
+            ui.ctx().memory_mut(|m| m.stop_text_input());
         }
     }
 

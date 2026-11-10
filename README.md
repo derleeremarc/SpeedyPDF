@@ -9,6 +9,8 @@ Schneller, schlanker PDF-Editor für Windows – geschrieben in Rust (egui + PDF
 - **Text auswählen & kopieren** (Strg+C), Doppelklick wählt ein Wort, Strg+A die ganze Seite
 - **Farbig markieren** (H): über Text ziehen – oder auf freier Fläche einen Bereich aufziehen; 5 Farben
 - **Text einfügen** (T): klicken und tippen; Farbe, Größe, Fett; Doppelklick bearbeitet
+- **Text ändern** (E): vorhandene Textzeile der PDF anklicken, ändern, Enter – für kleine Korrekturen
+  wie Seitenzahlen; neuer Text in Helvetica/Times/Courier, kein automatischer Zeilenumbruch
 - **Bilder einfügen**: Knopf „Bild“, Drag & Drop oder Strg+V aus der Zwischenablage
 - **Stift** (P) für Freihand, **Abdecken** (W) für weiße Flächen
 - **Elemente** verschieben, an der Ecke vergrößern, Strg+C / Strg+X / Strg+V, Entf

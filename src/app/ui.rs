@@ -79,6 +79,7 @@ icon!(IC_UNLOCK, "\u{E785}", "\u{E898}");
 icon!(IC_SEND, "\u{E8A7}", "\u{E89E}");
 icon!(IC_CONVERT, "\u{EA90}", "\u{E415}");
 icon!(IC_MOVE, "\u{E7C2}", "\u{E89F}");
+icon!(IC_EDIT_TEXT, "\u{E8AC}", "\u{E745}");
 icon!(IC_ARROW_UP, "\u{E74A}", "\u{E5D8}");
 icon!(IC_ARROW_DOWN, "\u{E74B}", "\u{E5DB}");
 icon!(IC_TO_TOP, "\u{E74A}", "\u{E25A}");
@@ -573,16 +574,17 @@ impl SpeedyApp {
                         ui.label(RichText::new(&self.status).color(MUTED).size(12.0));
                     });
                 }
-                let tools: [(Option<Tool>, &str); 6] = [
+                let tools: [(Option<Tool>, &str); 7] = [
                     (Some(Tool::Select), IC_SELECT),
                     (Some(Tool::Highlight), IC_HIGHLIGHT),
                     (Some(Tool::Text), IC_TEXT),
+                    (Some(Tool::EditText), IC_EDIT_TEXT),
                     (Some(Tool::Pen), IC_PEN),
                     (Some(Tool::Whiteout), IC_ERASE),
                     // „Bild einfügen“ ist eine Aktion, kein Werkzeug – daher ganz hinten
                     (None, IC_IMAGE),
                 ];
-                let w = (ui.available_width() - 5.0 * 4.0) / 6.0;
+                let w = (ui.available_width() - 6.0 * 4.0) / 7.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for (tool, ic) in tools {
@@ -898,10 +900,11 @@ impl SpeedyApp {
     }
 
     fn tool_segment(&mut self, ui: &mut Ui, labels: bool) {
-        let tools: [(Tool, &str, &str, &str, &str); 5] = [
+        let tools: [(Tool, &str, &str, &str, &str); 6] = [
             (Tool::Select, IC_SELECT, "Auswählen", "Select", "V"),
             (Tool::Highlight, IC_HIGHLIGHT, "Markieren", "Highlight", "H"),
             (Tool::Text, IC_TEXT, "Text", "Text", "T"),
+            (Tool::EditText, IC_EDIT_TEXT, "Text ändern", "Edit text", "E"),
             (Tool::Pen, IC_PEN, "Stift", "Pen", "P"),
             (Tool::Whiteout, IC_ERASE, "Abdecken", "Cover", "W"),
         ];
@@ -920,8 +923,8 @@ impl SpeedyApp {
                         self.selected_item = None;
                     }
                 }
-                // „Bild“ ist eine Aktion, steht aber logisch nach „Text“
-                if k == 2 {
+                // „Bild“ ist eine Aktion, steht aber logisch nach den Text-Werkzeugen
+                if k == 3 {
                     let b = Button::new(il_c(IC_IMAGE, if labels { t("Bild", "Image") } else { "" }, INK))
                         .fill(Color32::TRANSPARENT)
                         .min_size(vec2(32.0, 26.0));
