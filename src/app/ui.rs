@@ -215,6 +215,30 @@ fn vsep(ui: &mut Ui) {
     ui.add_space(4.0);
 }
 
+/// Text auf eine Zeile kürzen, Mitte durch „…“ ersetzen (Anfang und Dateiendung bleiben sichtbar).
+fn elide_middle(p: &egui::Painter, s: &str, font: &FontId, max_w: f32) -> String {
+    let width = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), INK).size().x;
+    if width(s) <= max_w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let make = |k: usize| {
+        let tail = (k * 2 / 5).min(chars.len());
+        let head = k - tail;
+        let mut out: String = chars[..head].iter().collect();
+        out.push('…');
+        out.extend(&chars[chars.len() - tail..]);
+        out
+    };
+    // größte Zeichenzahl suchen, die noch passt
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if width(&make(mid)) <= max_w { lo = mid } else { hi = mid - 1 }
+    }
+    make(lo)
+}
+
 pub fn setup_style(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Light);
     if platform::TOUCH {
@@ -2103,9 +2127,12 @@ impl SpeedyApp {
                                 }
                                 let p = ui.painter();
                                 p.text(pos2(rect.min.x + 18.0, rect.center().y), Align2::CENTER_CENTER, IC_PAGE, FontId::new(16.0, icon_family()), MUTED);
-                                p.text(pos2(rect.min.x + 36.0, rect.min.y + 13.0), Align2::LEFT_CENTER, &name, FontId::proportional(14.0), INK);
-                                let dir_g = p.layout(dir, FontId::proportional(11.5), MUTED, w - 48.0);
-                                p.galley(pos2(rect.min.x + 36.0, rect.min.y + 21.0), dir_g, MUTED);
+                                let tw = w - 48.0;
+                                let (f_name, f_dir) = (FontId::proportional(14.0), FontId::proportional(11.5));
+                                let name = elide_middle(p, &name, &f_name, tw);
+                                let dir = elide_middle(p, &dir, &f_dir, tw);
+                                p.text(pos2(rect.min.x + 36.0, rect.min.y + 13.0), Align2::LEFT_CENTER, name, f_name, INK);
+                                p.text(pos2(rect.min.x + 36.0, rect.min.y + 28.0), Align2::LEFT_CENTER, dir, f_dir, MUTED);
                                 if resp.on_hover_text(r).clicked() {
                                     open = Some(PathBuf::from(r));
                                 }

@@ -1093,6 +1093,8 @@ impl SpeedyApp {
     fn page_op(&mut self, op: PageOp) {
         let Some(doc) = &mut self.doc else { return };
         let snap = Snapshot { bytes: doc.bytes.clone(), password: doc.password.clone(), items: self.items.clone() };
+        // Seitenzahl und -reihenfolge bleiben gleich: Auswahl behalten (z. B. zweimal drehen = 180°)
+        let keep_sel = matches!(op, PageOp::Rotate(..) | PageOp::EditText(..) | PageOp::Password(_));
         let res: Result<(), String> = match op {
             PageOp::Rotate(pages, cw) => {
                 let old = doc.pages.clone();
@@ -1170,7 +1172,11 @@ impl SpeedyApp {
                 self.undo.push(snap);
                 self.redo.clear();
                 self.dirty = true;
+                let sel = std::mem::take(&mut self.page_sel);
                 self.clear_caches();
+                if keep_sel {
+                    self.page_sel = sel;
+                }
                 self.selected_item = None;
                 self.editing = None;
                 let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(1);
