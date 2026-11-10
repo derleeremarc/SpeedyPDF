@@ -17,5 +17,6 @@ if ($Key) { $opt = @("-i", $Key) }
 ssh @opt $Server "mkdir -p $Pfad"
 scp @opt "$hier\server\docker-compose.yml" "$hier\server\nginx-docker.conf" "${Server}:$Pfad/"
 scp @opt -r "$hier\public" "${Server}:$Pfad/"
-ssh @opt $Server "cd $Pfad && docker compose up -d && docker ps --filter name=speedypdf-web"
+# scp übernimmt von Windows aus Ordnerrechte 707 (für alle beschreibbar) – auf 755 korrigieren
+ssh @opt $Server "find $Pfad/public -type d -exec chmod 755 {} + && cd $Pfad && docker compose up -d && docker ps --filter name=speedypdf-web"
 Write-Host "Fertig: https://speedypdf.sabineundmarc.ch"
