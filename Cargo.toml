@@ -1,6 +1,6 @@
 [package]
 name = "speedypdf"
-version = "1.6.1"
+version = "1.6.2"
 edition = "2021"
 description = "SpeedyPDF – schneller, schlanker PDF-Editor"
 authors = ["SpeedyPDF"]

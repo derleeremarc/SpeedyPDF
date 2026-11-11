@@ -36,7 +36,7 @@ cargo run -- datei.pdf       # Entwicklung (nutzt vendor\pdfium\pdfium.dll)
 cargo test                   # Rundlauf-Test: Elemente schreiben, rendern, Text prüfen
 ```
 
-App-Icon: kommt fertig aus dem Design (`assets/speedypdf.svg/.ico/-256.png`, Android-`mipmap-*`, `android/store/playstore-icon-512.png`, Website-Icons). Daraus abgeleitet werden PDF-Dateisymbol, Android-Monochrom-Ebene und Feature-Grafiken: `cd tools/mkicon; cargo run --release`
+Icon neu erzeugen (aus `assets/speedypdf.svg`): `cd tools/mkicon; cargo run --release`
 
 ## Android
 
