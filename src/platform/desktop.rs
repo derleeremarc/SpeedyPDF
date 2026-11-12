@@ -180,6 +180,14 @@ pub fn insets_px() -> [i32; 5] {
     [0; 5]
 }
 
+/// Vollbild (System-Leisten ausblenden) – nur auf Android.
+pub fn set_fullscreen(_on: bool) {}
+
+/// „Zurück“ gedrückt (Android, nur im Vollbild gemeldet).
+pub fn take_back() -> bool {
+    false
+}
+
 /// Einzelinstanz: Wird SpeedyPDF erneut gestartet (z. B. Doppelklick auf eine PDF),
 /// übergibt der neue Prozess die Dateien an das laufende Fenster und beendet sich.
 /// Verbindung über 127.0.0.1 mit zufälligem Token (Datei im Benutzerprofil).

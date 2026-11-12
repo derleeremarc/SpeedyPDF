@@ -58,7 +58,7 @@ public class MainActivity extends NativeActivity {
     private static native void nativeOnInsets(int left, int top, int right, int bottom, int ime);
     // Texteingabe der Bildschirmtastatur (inkl. Umlaute, Autokorrektur, Diktat)
     private static native void nativeOnText(String text);
-    private static native void nativeOnKey(int key); // 1 = Rücktaste, 2 = Enter, 3 = Entf
+    private static native void nativeOnKey(int key); // 1 = Rücktaste, 2 = Enter, 3 = Entf, 4 = Zurück (Vollbild)
 
     private KeyboardView keyboardView;
 
@@ -332,6 +332,61 @@ public class MainActivity extends NativeActivity {
         if (c == null || c.getItemCount() == 0) return null;
         CharSequence t = c.getItemAt(0).coerceToText(this);
         return t == null ? null : t.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // Vollbild
+
+    private boolean fullscreen;
+    private Object backCallback; // android.window.OnBackInvokedCallback (ab Android 13)
+
+    /** Status- und Navigationsleiste aus-/einblenden; „Zurück“ verlässt dann das Vollbild. */
+    public void setFullscreen(boolean on) {
+        runOnUiThread(() -> {
+            if (on == fullscreen) return;
+            fullscreen = on;
+            android.view.Window w = getWindow();
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController c = w.getInsetsController();
+                if (c != null) {
+                    if (on) {
+                        c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        c.hide(android.view.WindowInsets.Type.systemBars());
+                    } else {
+                        c.show(android.view.WindowInsets.Type.systemBars());
+                    }
+                }
+            } else {
+                int flags = on
+                        ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        : View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+                w.getDecorView().setSystemUiVisibility(flags);
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                android.window.OnBackInvokedDispatcher d = getOnBackInvokedDispatcher();
+                if (on) {
+                    android.window.OnBackInvokedCallback cb = () -> nativeOnKey(4);
+                    backCallback = cb;
+                    d.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+                } else if (backCallback != null) {
+                    d.unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) backCallback);
+                    backCallback = null;
+                }
+            }
+        });
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (fullscreen) {
+            nativeOnKey(4);
+            return;
+        }
+        super.onBackPressed();
     }
 
     // ------------------------------------------------------------------

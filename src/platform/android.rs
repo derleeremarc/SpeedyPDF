@@ -276,8 +276,28 @@ pub extern "system" fn Java_ch_sabineundmarc_speedypdf_MainActivity_nativeOnText
     repaint();
 }
 
+/// Vollbild: Status- und Navigationsleiste ausblenden (Wischen vom Rand holt sie kurz zurück).
+pub fn set_fullscreen(on: bool) {
+    with_activity(|env, act| {
+        env.call_method(act, "setFullscreen", "(Z)V", &[JValue::Bool(on as jboolean)])?;
+        Ok(())
+    });
+}
+
+static BACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// „Zurück“ wurde gedrückt (Java meldet das nur im Vollbild).
+pub fn take_back() -> bool {
+    BACK.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[no_mangle]
 pub extern "system" fn Java_ch_sabineundmarc_speedypdf_MainActivity_nativeOnKey(_env: JNIEnv, _class: JClass, k: jint) {
+    if k == 4 {
+        BACK.store(true, std::sync::atomic::Ordering::Relaxed);
+        repaint();
+        return;
+    }
     let k = match k {
         1 => egui::Key::Backspace,
         2 => egui::Key::Enter,

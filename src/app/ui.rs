@@ -56,6 +56,8 @@ icon!(IC_ZOOM_IN, "\u{E8A3}", "\u{E8FF}");
 icon!(IC_ZOOM_OUT, "\u{E71F}", "\u{E900}");
 icon!(IC_FIT, "\u{E9A6}", "\u{EA10}");
 icon!(IC_SEARCH, "\u{E721}", "\u{E8B6}");
+icon!(IC_FULLSCREEN, "\u{E740}", "\u{E5D0}");
+icon!(IC_FULLSCREEN_EXIT, "\u{E73F}", "\u{E5D1}");
 icon!(IC_CLOSE, "\u{E711}", "\u{E5CD}");
 icon!(IC_UP, "\u{E70E}", "\u{E316}");
 icon!(IC_DOWN, "\u{E70D}", "\u{E313}");
@@ -136,13 +138,7 @@ pub fn il_c(icon: &str, text: &str, color: Color32) -> WidgetText {
 /// Symbol „Abdecken“: Textzeilen, deren rechte Hälfte von einem Block verdeckt ist.
 /// Selbst gezeichnet (Maske, wird eingefärbt), weil die Symbolschriften nichts Passendes haben.
 fn cover_icon(ctx: &egui::Context) -> egui::TextureHandle {
-    let id = Id::unique("cover_icon_tex");
-    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
-        return t;
-    }
-    const N: usize = 96; // Raster 24×24 mit 4-fachem Supersampling
-    const SS: usize = 4;
-    let inside = |x: f32, y: f32| -> bool {
+    mask_icon(ctx, "cover_icon", |x, y| {
         // Block über der rechten Hälfte der mittleren Zeilen (mit kleinem Abstand rundherum)
         let block = x >= 11.5 && x <= 21.5 && y >= 7.0 && y <= 17.0;
         if block {
@@ -154,7 +150,48 @@ fn cover_icon(ctx: &egui::Context) -> egui::TextureHandle {
         // Textzeilen: oberste und unterste laufen durch, die mittleren verschwinden unter dem Block
         let lines: [(f32, f32); 5] = [(3.5, 21.5), (8.5, 21.5), (12.0, 21.5), (15.5, 21.5), (20.5, 14.0)];
         lines.iter().any(|&(ly, end)| x >= 2.5 && x <= end && (y - ly).abs() <= 0.9)
-    };
+    })
+}
+
+/// Symbol „Markieren“ wie unter Windows: Textmarker mit schräger Spitze, nur Umriss.
+/// Selbst gezeichnet, weil Material Icons keinen Textmarker hat.
+fn highlight_icon(ctx: &egui::Context) -> egui::TextureHandle {
+    const SEGS: [((f32, f32), (f32, f32)); 13] = [
+        // Kappe (U-Form mit runden Ecken)
+        ((3.5, 1.5), (3.5, 6.5)),
+        ((3.5, 6.5), (4.1, 7.9)),
+        ((4.1, 7.9), (5.5, 8.5)),
+        ((5.5, 8.5), (18.5, 8.5)),
+        ((18.5, 8.5), (19.9, 7.9)),
+        ((19.9, 7.9), (20.5, 6.5)),
+        ((20.5, 6.5), (20.5, 1.5)),
+        // Kragen
+        ((6.0, 8.5), (6.0, 13.0)),
+        ((18.0, 8.5), (18.0, 13.0)),
+        ((6.0, 13.0), (18.0, 13.0)),
+        // schräge Spitze
+        ((7.0, 13.0), (7.0, 22.5)),
+        ((7.0, 22.5), (17.0, 18.5)),
+        ((17.0, 13.0), (17.0, 18.5)),
+    ];
+    mask_icon(ctx, "highlight_icon", |x, y| {
+        let p = vec2(x, y);
+        SEGS.iter().any(|&((ax, ay), (bx, by))| {
+            let (a, b) = (vec2(ax, ay), vec2(bx, by));
+            let t = ((p - a).dot(b - a) / (b - a).length_sq()).clamp(0.0, 1.0);
+            (p - (a + (b - a) * t)).length() <= 1.0
+        })
+    })
+}
+
+/// Einfarbiges Symbol aus einer Formfunktion auf einem 24×24-Raster (Maske, wird eingefärbt).
+fn mask_icon(ctx: &egui::Context, name: &str, inside: impl Fn(f32, f32) -> bool) -> egui::TextureHandle {
+    let id = Id::unique(("mask_icon_tex", name));
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return t;
+    }
+    const N: usize = 96; // Raster 24×24 mit 4-fachem Supersampling
+    const SS: usize = 4;
     let mut px = Vec::with_capacity(N * N);
     for py in 0..N {
         for pxx in 0..N {
@@ -173,7 +210,7 @@ fn cover_icon(ctx: &egui::Context) -> egui::TextureHandle {
         }
     }
     let img = ColorImage::new([N, N], px);
-    let t = ctx.load_texture("cover_icon", img, TextureOptions::LINEAR);
+    let t = ctx.load_texture(name, img, TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, t.clone()));
     t
 }
@@ -337,10 +374,21 @@ impl eframe::App for SpeedyApp {
         self.update_title(&ctx);
 
         let compact = self.compact(&ctx);
+        // Vollbild (Touch): nur beim Lesen eines Dokuments; „Zurück“ beendet es
+        if platform::take_back() || self.doc.is_none() || self.view != View::Read {
+            self.fullscreen = false;
+        }
+        if self.fullscreen != self.fullscreen_shown {
+            self.fullscreen_shown = self.fullscreen;
+            platform::set_fullscreen(self.fullscreen);
+        }
+        let full = self.fullscreen;
         if platform::TOUCH {
             self.safe_area(ui);
         }
-        if compact {
+        if full {
+            // keine Leisten
+        } else if compact {
             self.toolbar_compact(ui);
             self.bottom_bar(ui);
             if self.tabs.len() > 1 {
@@ -352,7 +400,7 @@ impl eframe::App for SpeedyApp {
                 self.tab_bar(ui);
             }
         }
-        if self.search.open && self.doc.is_some() && self.view == View::Read {
+        if self.search.open && self.doc.is_some() && self.view == View::Read && !full {
             self.search_bar(ui);
         }
         if !compact {
@@ -372,6 +420,9 @@ impl eframe::App for SpeedyApp {
             }
         });
 
+        if full {
+            self.fullscreen_exit_button(&ctx);
+        }
         self.dialogs(&ctx);
         // Wichtige Einstellungen (z. B. Sprache) sofort sichern – Android kann die App jederzeit beenden
         if self.save_settings_now {
@@ -514,12 +565,29 @@ impl SpeedyApp {
         let [_, top, _, bottom, ime] = platform::insets_px();
         let top = top as f32 / ppp;
         let bottom = bottom.max(ime) as f32 / ppp;
+        let fill = if self.fullscreen { DESK } else { CHROME };
         if top > 0.0 {
-            egui::Panel::top("safe_top").exact_size(top).show_separator_line(false).frame(Frame::new().fill(CHROME)).show(ui, |_| {});
+            egui::Panel::top("safe_top").exact_size(top).show_separator_line(false).frame(Frame::new().fill(fill)).show(ui, |_| {});
         }
         if bottom > 0.0 {
-            egui::Panel::bottom("safe_bottom").exact_size(bottom).show_separator_line(false).frame(Frame::new().fill(CHROME)).show(ui, |_| {});
+            egui::Panel::bottom("safe_bottom").exact_size(bottom).show_separator_line(false).frame(Frame::new().fill(fill)).show(ui, |_| {});
         }
+    }
+
+    /// Vollbild: halbtransparenter Knopf oben rechts zum Verlassen.
+    fn fullscreen_exit_button(&mut self, ctx: &egui::Context) {
+        let top = platform::insets_px()[1] as f32 / ctx.pixels_per_point();
+        egui::Area::new(Id::unique("fullscreen_exit"))
+            .anchor(Align2::RIGHT_TOP, vec2(-10.0, top + 10.0))
+            .show(ctx, |ui| {
+                let b = Button::new(il_c(IC_FULLSCREEN_EXIT, "", Color32::WHITE))
+                    .fill(Color32::from_black_alpha(110))
+                    .corner_radius(22)
+                    .min_size(vec2(44.0, 44.0));
+                if ui.add(b).clicked() {
+                    self.fullscreen = false;
+                }
+            });
     }
 
     fn toolbar_compact(&mut self, ui: &mut Ui) {
@@ -553,6 +621,13 @@ impl SpeedyApp {
             if r.clicked() {
                 self.search.open = !self.search.open;
                 self.search.focus = self.search.open;
+            }
+            if platform::TOUCH && ui.add(Button::new(il(IC_FULLSCREEN, "")).min_size(vec2(44.0, 40.0))).clicked() {
+                // Vollbild zum Lesen: Werkzeug zurück auf Auswahl, Suche zu
+                self.finish_editing();
+                self.tool = Tool::Select;
+                self.search.open = false;
+                self.fullscreen = true;
             }
         }
         let org = self.view == View::Organize;
@@ -616,7 +691,14 @@ impl SpeedyApp {
                         let col = if sel { Color32::WHITE } else { INK };
                         let mut job = LayoutJob::default();
                         job.append(ic, 0.0, TextFormat { font_id: FontId::new(22.0, icon_family()), color: col, valign: Align::Center, ..Default::default() });
-                        let b = if tool == Some(Tool::Whiteout) { cover_button(ui.ctx(), 24.0, "", col) } else { Button::new(job) };
+                        let b = match tool {
+                            Some(Tool::Whiteout) => cover_button(ui.ctx(), 24.0, "", col),
+                            // Android: gleiches Textmarker-Symbol wie unter Windows
+                            Some(Tool::Highlight) if cfg!(target_os = "android") => {
+                                Button::image(egui::Image::new(&highlight_icon(ui.ctx())).fit_to_exact_size(vec2(24.0, 24.0)).tint(col))
+                            }
+                            _ => Button::new(job),
+                        };
                         let b = b.fill(if sel { RED } else { Color32::TRANSPARENT }).min_size(vec2(w, 46.0));
                         if ui.add(b).clicked() {
                             match tool {

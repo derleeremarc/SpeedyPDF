@@ -23,6 +23,19 @@ const GAP: f32 = 16.0;
 const MAX_UNDO: usize = 40;
 const MIN_ZOOM: f32 = 0.1;
 const MAX_ZOOM: f32 = 6.0;
+/// Pinch rastet an der Seitenbreite ein, bis um diesen Faktor (ln) weitergezogen wird (≈ 25 %)
+const SNAP_HOLD: f32 = 0.22;
+/// Doppeltipp: Vergrößerung gegenüber der Seitenbreite
+const TAP_ZOOM: f32 = 2.5;
+
+#[derive(Clone, Copy)]
+struct ZoomAnim {
+    from: f32,
+    to: f32,
+    at: Pos2,
+    to_fit: bool,
+    start: Instant,
+}
 const ITEM_MARKER: &str = "[SpeedyPDF-Element]";
 const SEL_COLOR: Color32 = Color32::from_rgba_premultiplied(30, 90, 200, 80);
 
@@ -301,6 +314,15 @@ pub struct SpeedyApp {
     org_scroll: bool,
     /// Seitenübersicht (Touch): Verschiebemodus statt Auswahlmodus
     org_move: bool,
+    /// Touch: Vollbild (keine Leisten) – gewünscht bzw. an Android gemeldet
+    pub(super) fullscreen: bool,
+    pub(super) fullscreen_shown: bool,
+    /// Pinch: an der Seitenbreite eingerastet, bisher weitergezogener Faktor
+    pinch_hold: Option<f32>,
+    /// Pinch läuft; `true` = Einrasten scharf (Zoom war schon deutlich neben der Seitenbreite)
+    pinch_armed: Option<bool>,
+    /// Doppeltipp-Zoom als kurze Animation
+    zoom_anim: Option<ZoomAnim>,
     clip: Option<Clip>,
     about: bool,
 
@@ -398,6 +420,11 @@ impl SpeedyApp {
             converting: 0,
             org_scroll: false,
             org_move: false,
+            fullscreen: false,
+            fullscreen_shown: false,
+            pinch_hold: None,
+            pinch_armed: None,
+            zoom_anim: None,
             clip: None,
             about: false,
             em_factor,
@@ -1652,6 +1679,15 @@ impl SpeedyApp {
         self.pending_offset = Some(off.max(Vec2::ZERO));
     }
 
+    /// Doppeltipp (Touch): auf Seitenbreite → hineinzoomen um `at`, sonst zurück zur Seitenbreite.
+    fn tap_zoom(&mut self, at: Pos2) {
+        let fit = self.fit_zoom(self.viewport.width());
+        let at_fit = (self.zoom / fit - 1.0).abs() < 0.05;
+        let to = if at_fit { (fit * TAP_ZOOM).min(MAX_ZOOM) } else { fit };
+        self.fling = Vec2::ZERO;
+        self.zoom_anim = Some(ZoomAnim { from: self.zoom, to, at, to_fit: !at_fit, start: Instant::now() });
+    }
+
     fn fit_zoom(&self, avail_w: f32) -> f32 {
         let Some(d) = &self.doc else { return 1.0 };
         let mut widths: Vec<f32> = d.pages.iter().map(|p| p.size.x).collect();
@@ -2028,12 +2064,61 @@ impl SpeedyApp {
             self.fit_pending = false;
         }
 
+        // Doppeltipp-Zoom: weich zum Ziel
+        if let Some(a) = self.zoom_anim {
+            let t = (a.start.elapsed().as_secs_f32() / 0.22).min(1.0);
+            let e = 1.0 - (1.0 - t).powi(3);
+            self.zoom_pan(a.from * (a.to / a.from).powf(e), a.at, a.at);
+            if t >= 1.0 {
+                self.zoom_anim = None;
+                if a.to_fit {
+                    self.fit_width = true;
+                }
+            } else {
+                ctx.request_repaint();
+            }
+        }
+
         if let Some(mt) = ctx.input(|i| i.multi_touch()).filter(|mt| self.viewport.contains(mt.center_pos)) {
             // Zwei Finger: Zoomen um die Fingermitte und gleichzeitig mitverschieben – in einem Schritt
             self.fling = Vec2::ZERO;
+            self.zoom_anim = None;
             let to = mt.center_pos;
-            self.zoom_pan(self.zoom * mt.zoom_delta, to - mt.translation_delta, to);
+            let mut z = self.zoom * mt.zoom_delta;
+            // Seitenbreite rastet kurz ein: Beim Durchqueren bleibt der Zoom dort stehen,
+            // bis deutlich weitergezogen wird – so trifft man die Standardgröße mühelos.
+            // Ein Pinch, der an der Seitenbreite beginnt (oder dort losgelassen wurde), rastet erst
+            // wieder ein, wenn der Zoom sich einmal merklich davon entfernt hat.
+            let fit = self.fit_zoom(self.viewport.width());
+            let near = |zz: f32| (zz / fit - 1.0).abs() < 0.02;
+            let armed = self.pinch_armed.get_or_insert(!near(self.zoom));
+            if !*armed && !near(z) && self.pinch_hold.is_none() {
+                *armed = true;
+            }
+            let mut snapped = false;
+            if let Some(acc) = self.pinch_hold.as_mut() {
+                *acc *= mt.zoom_delta;
+                if acc.ln().abs() < SNAP_HOLD {
+                    z = fit;
+                    snapped = true;
+                } else {
+                    z = fit * mt.zoom_delta;
+                    self.pinch_hold = None;
+                    self.pinch_armed = Some(false);
+                }
+            } else if platform::TOUCH && *armed && (self.zoom - fit) * (z - fit) <= 0.0 {
+                // Seitenbreite erreicht oder überquert
+                self.pinch_hold = Some(z / fit);
+                z = fit;
+                snapped = true;
+            }
+            self.zoom_pan(z, to - mt.translation_delta, to);
+            if snapped {
+                self.fit_width = true;
+            }
         } else {
+            self.pinch_hold = None;
+            self.pinch_armed = None;
             // Strg+Mausrad
             let zd = ctx.input(|i| i.zoom_delta());
             if zd != 1.0 {
@@ -2085,6 +2170,8 @@ impl SpeedyApp {
         }
 
         let (rects, total) = self.layout(avail.x);
+        // kein grauer Randverlauf (egui-Standard) über den Seiten
+        ui.spacing_mut().scroll.fade.strength = 0.0;
         let mut sa = ScrollArea::both().auto_shrink(false).id_salt("pages");
         let fling_req = self.pending_offset.filter(|_| self.fling != Vec2::ZERO);
         if let Some(off) = self.pending_offset.take() {
@@ -2401,7 +2488,12 @@ impl SpeedyApp {
                         return;
                     }
                 }
-                if self.tool == Tool::Select {
+                if platform::TOUCH && self.tool == Tool::Select {
+                    // Handy: Doppeltipp zoomt hinein bzw. zurück auf die Seitenbreite
+                    if let Some(at) = resp.interact_pointer_pos() {
+                        self.tap_zoom(at);
+                    }
+                } else if self.tool == Tool::Select {
                     // Wort auswählen
                     let chars = self.page_chars(pi);
                     if let Some(i) = Self::char_at(&chars, p, 0.5) {

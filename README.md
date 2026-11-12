@@ -41,8 +41,9 @@ Icon neu erzeugen (aus `assets/speedypdf.svg`): `cd tools/mkicon; cargo run --re
 ## Android
 
 Gleicher Rust-Code (Bibliothek `speedypdf`), angepasste Touch-Oberfläche: Werkzeuge unten,
-Wischen scrollt, zwei Finger zoomen, langes Drücken öffnet das Kontextmenü bzw. wählt ein Wort,
-lang drücken und ziehen wählt Text aus. Dateien über den Android-Dateiauswähler, Speichern zurück
+Wischen scrollt, zwei Finger zoomen (rastet an der Seitenbreite kurz ein), Doppeltipp zoomt hinein
+bzw. zurück, Vollbild zum Lesen (Leisten weg, „Zurück“ beendet es), langes Drücken öffnet das
+Kontextmenü bzw. wählt ein Wort, lang drücken und ziehen wählt Text aus. Dateien über den Android-Dateiauswähler, Speichern zurück
 an den Ursprungsort, „Teilen“, Drucken über den Android-Druckdienst, Bildexport in die Galerie
 (Bilder/SpeedyPDF), „Öffnen mit SpeedyPDF“ aus anderen Apps.
 
