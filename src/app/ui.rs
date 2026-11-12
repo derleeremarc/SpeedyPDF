@@ -153,37 +153,6 @@ fn cover_icon(ctx: &egui::Context) -> egui::TextureHandle {
     })
 }
 
-/// Symbol „Markieren“ wie unter Windows: Textmarker mit schräger Spitze, nur Umriss.
-/// Selbst gezeichnet, weil Material Icons keinen Textmarker hat.
-fn highlight_icon(ctx: &egui::Context) -> egui::TextureHandle {
-    const SEGS: [((f32, f32), (f32, f32)); 13] = [
-        // Kappe (U-Form mit runden Ecken)
-        ((3.5, 1.5), (3.5, 6.5)),
-        ((3.5, 6.5), (4.1, 7.9)),
-        ((4.1, 7.9), (5.5, 8.5)),
-        ((5.5, 8.5), (18.5, 8.5)),
-        ((18.5, 8.5), (19.9, 7.9)),
-        ((19.9, 7.9), (20.5, 6.5)),
-        ((20.5, 6.5), (20.5, 1.5)),
-        // Kragen
-        ((6.0, 8.5), (6.0, 13.0)),
-        ((18.0, 8.5), (18.0, 13.0)),
-        ((6.0, 13.0), (18.0, 13.0)),
-        // schräge Spitze
-        ((7.0, 13.0), (7.0, 22.5)),
-        ((7.0, 22.5), (17.0, 18.5)),
-        ((17.0, 13.0), (17.0, 18.5)),
-    ];
-    mask_icon(ctx, "highlight_icon", |x, y| {
-        let p = vec2(x, y);
-        SEGS.iter().any(|&((ax, ay), (bx, by))| {
-            let (a, b) = (vec2(ax, ay), vec2(bx, by));
-            let t = ((p - a).dot(b - a) / (b - a).length_sq()).clamp(0.0, 1.0);
-            (p - (a + (b - a) * t)).length() <= 1.0
-        })
-    })
-}
-
 /// Einfarbiges Symbol aus einer Formfunktion auf einem 24×24-Raster (Maske, wird eingefärbt).
 fn mask_icon(ctx: &egui::Context, name: &str, inside: impl Fn(f32, f32) -> bool) -> egui::TextureHandle {
     let id = Id::unique(("mask_icon_tex", name));
@@ -580,11 +549,13 @@ impl SpeedyApp {
         egui::Area::new(Id::unique("fullscreen_exit"))
             .anchor(Align2::RIGHT_TOP, vec2(-10.0, top + 10.0))
             .show(ctx, |ui| {
-                let b = Button::new(il_c(IC_FULLSCREEN_EXIT, "", Color32::WHITE))
-                    .fill(Color32::from_black_alpha(110))
-                    .corner_radius(22)
-                    .min_size(vec2(44.0, 44.0));
-                if ui.add(b).clicked() {
+                // kompakter dunkler Kreis mit großem Symbol, gut lesbar auf hellen und dunklen Seiten
+                let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                let p = ui.painter();
+                let fill = if resp.is_pointer_button_down_on() { Color32::from_rgba_unmultiplied(20, 22, 26, 230) } else { Color32::from_rgba_unmultiplied(40, 43, 49, 200) };
+                p.circle(rect.center(), 20.0, fill, Stroke::new(1.0, Color32::from_white_alpha(60)));
+                p.text(rect.center(), Align2::CENTER_CENTER, IC_FULLSCREEN_EXIT, FontId::new(24.0, icon_family()), Color32::WHITE);
+                if resp.clicked() {
                     self.fullscreen = false;
                 }
             });
@@ -691,14 +662,7 @@ impl SpeedyApp {
                         let col = if sel { Color32::WHITE } else { INK };
                         let mut job = LayoutJob::default();
                         job.append(ic, 0.0, TextFormat { font_id: FontId::new(22.0, icon_family()), color: col, valign: Align::Center, ..Default::default() });
-                        let b = match tool {
-                            Some(Tool::Whiteout) => cover_button(ui.ctx(), 24.0, "", col),
-                            // Android: gleiches Textmarker-Symbol wie unter Windows
-                            Some(Tool::Highlight) if cfg!(target_os = "android") => {
-                                Button::image(egui::Image::new(&highlight_icon(ui.ctx())).fit_to_exact_size(vec2(24.0, 24.0)).tint(col))
-                            }
-                            _ => Button::new(job),
-                        };
+                        let b = if tool == Some(Tool::Whiteout) { cover_button(ui.ctx(), 24.0, "", col) } else { Button::new(job) };
                         let b = b.fill(if sel { RED } else { Color32::TRANSPARENT }).min_size(vec2(w, 46.0));
                         if ui.add(b).clicked() {
                             match tool {
