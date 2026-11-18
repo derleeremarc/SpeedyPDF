@@ -32,7 +32,8 @@ a { color: var(--red); }
 
 /* Kopfzeile – wie die Werkzeugleiste der App */
 .top { position: sticky; top: 0; z-index: 10; background: var(--chrome); border-bottom: 1px solid var(--line); }
-.top .wrap { display: flex; align-items: center; gap: 16px; height: 60px; }
+.top .wrap { display: flex; align-items: center; gap: 16px; height: 60px; max-width: 1320px; }
+.brand { flex: none; }
 .brand { display: flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; font-weight: 700; font-size: 1.15rem; }
 .brand img { width: 36px; height: 36px; }
 .top nav { display: flex; gap: 4px; margin-left: auto; }
