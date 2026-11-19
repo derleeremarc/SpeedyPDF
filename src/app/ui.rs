@@ -87,6 +87,8 @@ icon!(IC_ARROW_DOWN, "\u{E74B}", "\u{E5DB}");
 icon!(IC_TO_TOP, "\u{E74A}", "\u{E25A}");
 icon!(IC_TO_BOTTOM, "\u{E74B}", "\u{E258}");
 icon!(IC_SELECT_ALL, "\u{E8B3}", "\u{E162}");
+icon!(IC_PREV, "\u{E76B}", "\u{E5CB}");
+icon!(IC_NEXT, "\u{E76C}", "\u{E5CC}");
 
 /// Beschriftung „In PDF umwandeln“ (Android: nur Bilder).
 fn convert_label(menu: bool) -> &'static str {
@@ -207,6 +209,19 @@ fn modal(ctx: &egui::Context, id: Id) -> egui::Modal {
 
 fn heading(text: &str) -> RichText {
     RichText::new(text).family(FontFamily::Name("strong".into())).size(17.0).color(INK)
+}
+
+/// Papierformat lesbar: „A4 Hochformat“ oder „210 × 297 mm“.
+fn paper_label(size: Vec2) -> String {
+    let (w, h) = (size.x * 25.4 / 72.0, size.y * 25.4 / 72.0);
+    let orient = if w > h { t("Querformat", "landscape") } else { t("Hochformat", "portrait") };
+    let (a, b) = (w.min(h), w.max(h));
+    for (name, x, y) in [("A3", 297.0, 420.0), ("A4", 210.0, 297.0), ("A5", 148.0, 210.0), ("Letter", 215.9, 279.4), ("Legal", 215.9, 355.6)] {
+        if (a - x).abs() < 2.5 && (b - y).abs() < 2.5 {
+            return format!("{name} {orient}");
+        }
+    }
+    format!("{:.0} × {:.0} mm", w, h)
 }
 
 /// Dialogbreite, die auch auf schmale Bildschirme passt.
@@ -494,7 +509,7 @@ impl SpeedyApp {
 
     /// Kürzel, die auch ohne Dokument bzw. in der Seitenübersicht gelten.
     fn global_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.password.is_some() || self.pw_dlg.is_some() || self.export_dlg.is_some() || self.error.is_some() || self.merge.is_some() {
+        if self.password.is_some() || self.pw_dlg.is_some() || self.export_dlg.is_some() || self.print_dlg.is_some() || self.error.is_some() || self.merge.is_some() {
             return;
         }
         let cmd = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
@@ -512,6 +527,10 @@ impl SpeedyApp {
         }
         if cmd(Key::P) {
             self.start_print();
+        }
+        // Während einer Eingabe gehört Rückgängig dem Eingabefeld
+        if self.form_edit.is_some() || self.line_edit.is_some() {
+            return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) || cmd(Key::Y) {
             self.restore(false);
@@ -2325,6 +2344,10 @@ impl SpeedyApp {
             }
         }
 
+        if self.print_dlg.is_some() {
+            self.print_dialog(ctx);
+        }
+
         if self.merge.is_some() {
             self.merge_dialog(ctx);
         }
@@ -2398,6 +2421,175 @@ impl SpeedyApp {
                     }
                 });
             });
+        }
+    }
+
+    /// Druckdialog: Drucker, Seiten, Kopien, Größe – rechts die Vorschau des Blatts.
+    fn print_dialog(&mut self, ctx: &egui::Context) {
+        let mut go = false;
+        let mut cancel = false;
+        modal(ctx, Id::unique("print")).show(ctx, |ui| {
+            let d = self.print_dlg.as_mut().unwrap();
+            let n = d.sizes.len().max(1);
+            ui.label(heading(t("Drucken", "Print")));
+            ui.add_space(10.0);
+            ui.horizontal_top(|ui| {
+                // --- Einstellungen
+                ui.vertical(|ui| {
+                    ui.set_width(300.0);
+                    egui::Grid::new("prgrid").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
+                        ui.label(RichText::new(t("Drucker", "Printer")).color(MUTED));
+                        ui.vertical(|ui| {
+                            let before = d.printer;
+                            egui::ComboBox::from_id_salt("printer")
+                                .width(210.0)
+                                .truncate()
+                                .selected_text(d.printers[d.printer].clone())
+                                .show_ui(ui, |ui| {
+                                    for (i, p) in d.printers.iter().enumerate() {
+                                        ui.selectable_value(&mut d.printer, i, p);
+                                    }
+                                });
+                            if d.printer != before {
+                                d.devmode = print::default_settings(&d.printers[d.printer]);
+                                d.refresh_paper();
+                                d.tex = None;
+                            }
+                            if ui.button(t("Druckereinstellungen …", "Printer settings …")).on_hover_text(t("Papier, Ausrichtung, Farbe, Qualität …", "Paper, orientation, colour, quality …")).clicked() {
+                                if let Some(dm) = print::properties(&d.printers[d.printer], d.devmode.as_deref()) {
+                                    d.devmode = Some(dm);
+                                    d.refresh_paper();
+                                    d.tex = None;
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label(RichText::new(t("Papier", "Paper")).color(MUTED));
+                        ui.label(paper_label(d.paper.size));
+                        ui.end_row();
+
+                        ui.label(RichText::new(t("Seiten", "Pages")).color(MUTED));
+                        ui.vertical(|ui| {
+                            ui.radio_value(&mut d.mode, 0, format!("{} ({n})", t("Alle", "All")));
+                            ui.radio_value(&mut d.mode, 1, format!("{} ({})", t("Aktuelle Seite", "Current page"), d.current + 1));
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut d.mode, 2, t("Von", "From"));
+                                if ui.add(egui::DragValue::new(&mut d.from).range(1..=n)).changed() {
+                                    d.mode = 2;
+                                }
+                                ui.label(t("bis", "to"));
+                                if ui.add(egui::DragValue::new(&mut d.to).range(1..=n)).changed() {
+                                    d.mode = 2;
+                                }
+                            });
+                        });
+                        ui.end_row();
+
+                        ui.label(RichText::new(t("Kopien", "Copies")).color(MUTED));
+                        ui.add(egui::DragValue::new(&mut d.copies).range(1..=99));
+                        ui.end_row();
+
+                        ui.label(RichText::new(t("Größe", "Size")).color(MUTED));
+                        ui.vertical(|ui| {
+                            use print::Scale;
+                            ui.radio_value(&mut d.scale, Scale::Shrink, t("Große Seiten verkleinern", "Shrink oversized pages"));
+                            ui.radio_value(&mut d.scale, Scale::Fit, t("An Blatt anpassen", "Fit to paper"));
+                            ui.radio_value(&mut d.scale, Scale::Actual, t("Originalgröße (100 %)", "Actual size (100 %)"));
+                        });
+                        ui.end_row();
+                    });
+                });
+                ui.add_space(12.0);
+                // --- Vorschau
+                ui.vertical(|ui| {
+                    let pages = d.pages();
+                    d.preview = d.preview.min(pages.len().saturating_sub(1));
+                    let page = pages.get(d.preview).copied().unwrap_or(0);
+                    let (bw, bh) = (300.0, 360.0);
+                    let (rect, _) = ui.allocate_exact_size(vec2(bw, bh), Sense::hover());
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(rect, 6.0, RAIL);
+                    let paper = d.paper;
+                    let s = ((bw - 28.0) / paper.size.x).min((bh - 28.0) / paper.size.y);
+                    let sheet = Rect::from_center_size(rect.center(), paper.size * s);
+                    painter.rect_filled(sheet.translate(vec2(1.5, 2.5)), 0.0, Color32::from_black_alpha(40));
+                    painter.rect_filled(sheet, 0.0, Color32::WHITE);
+                    let area = Rect::from_min_size(sheet.min + paper.area.min.to_vec2() * s, paper.area.size() * s);
+                    if let Some(&size) = d.sizes.get(page) {
+                        let (rot, r) = print::place(size, paper.area.size(), d.scale);
+                        let target = Rect::from_min_size(area.min + r.min.to_vec2() * s, r.size() * s);
+                        let ppp = ui.ctx().pixels_per_point();
+                        // Breite der ungedrehten Seite in Bildschirmpixeln
+                        let px = ((if rot { target.height() } else { target.width() }) * ppp).round().max(1.0) as u32;
+                        let key = (page, rot, px);
+                        if d.tex.as_ref().map(|(k, _)| *k) != Some(key) {
+                            d.tex = d.doc.as_ref().and_then(|doc| {
+                                let dpi = px as f32 / size.x * 72.0;
+                                let mut img = pdf::render_page_dpi(doc, page, dpi)?;
+                                if rot {
+                                    img = image::imageops::rotate90(&img);
+                                }
+                                let ci = ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                                Some((key, ui.ctx().load_texture("print_preview", ci, TextureOptions::LINEAR)))
+                            });
+                        }
+                        // Was über den bedruckbaren Bereich hinausgeht, wird nicht gedruckt
+                        let clip = painter.with_clip_rect(area.intersect(rect));
+                        match &d.tex {
+                            Some((_, tex)) => {
+                                clip.image(tex.id(), target, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                            }
+                            None => {
+                                clip.rect_stroke(target, 0.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+                            }
+                        }
+                        if area.min != sheet.min || area.max != sheet.max {
+                            painter.rect_stroke(area, 0.0, Stroke::new(0.5, Color32::from_rgba_unmultiplied(30, 110, 230, 60)), StrokeKind::Outside);
+                        }
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.set_width(bw);
+                        let total = pages.len();
+                        if ui.add_enabled(d.preview > 0, Button::new(il(IC_PREV, "")).min_size(vec2(32.0, 28.0))).clicked() {
+                            d.preview -= 1;
+                        }
+                        let label = format!("{} {} · {} {} {}", t("Seite", "Page"), page + 1, d.preview + 1, t("von", "of"), total);
+                        let w = ui.available_width() - 40.0;
+                        ui.add_sized(vec2(w, 28.0), egui::Label::new(RichText::new(label).color(MUTED)));
+                        if ui.add_enabled(d.preview + 1 < total, Button::new(il(IC_NEXT, "")).min_size(vec2(32.0, 28.0))).clicked() {
+                            d.preview += 1;
+                        }
+                    });
+                    // Mausrad über der Vorschau blättert
+                    if ui.rect_contains_pointer(rect) {
+                        let dy: f32 = ui.input(|i| i.events.iter().map(|e| if let Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum());
+                        if dy < -1.0 && d.preview + 1 < pages.len() {
+                            d.preview += 1;
+                        } else if dy > 1.0 && d.preview > 0 {
+                            d.preview -= 1;
+                        }
+                    }
+                });
+            });
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let sheets = d.pages().len() * d.copies;
+                if ui.add(Button::new(il_c(IC_PRINT, t("Drucken", "Print"), Color32::WHITE)).fill(RED).min_size(vec2(110.0, 30.0))).clicked() {
+                    go = true;
+                }
+                if ui.button(t("Abbrechen", "Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    cancel = true;
+                }
+                ui.label(RichText::new(format!("{sheets} {}", t("Blatt", if sheets == 1 { "sheet" } else { "sheets" }))).color(MUTED));
+            });
+        });
+        if go {
+            let d = self.print_dlg.take().unwrap();
+            self.run_print(d);
+        } else if cancel {
+            self.print_dlg = None;
         }
     }
 

@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod export;
+pub mod forms;
 pub mod i18n;
 pub mod items;
 pub mod office;

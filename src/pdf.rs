@@ -844,6 +844,12 @@ impl Document {
         self.commit()
     }
 
+    /// Formularfeld ausfüllen (Textfeld, Kontrollkästchen, Optionsfeld, Auswahlliste).
+    pub fn fill_field(&mut self, page: usize, annot: usize, change: &crate::forms::Change) -> Result<(), String> {
+        let bytes = crate::forms::apply(&self.bytes, self.password.as_deref(), page, annot, change)?;
+        self.set_bytes(Arc::new(bytes))
+    }
+
     pub fn insert_blank(&mut self, at: usize) -> Result<(), String> {
         let size = self.pages.get(at.saturating_sub(1)).map(|p| p.size).unwrap_or(Vec2::new(595.0, 842.0));
         let paper = PdfPagePaperSize::Custom(PdfPoints::new(size.x), PdfPoints::new(size.y));

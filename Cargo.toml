@@ -1,6 +1,6 @@
 [package]
 name = "speedypdf"
-version = "1.6.4"
+version = "1.7.0"
 edition = "2021"
 description = "SpeedyPDF – schneller, schlanker PDF-Editor"
 authors = ["SpeedyPDF"]
@@ -46,6 +46,7 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
     "Win32_Storage_Xps",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell",

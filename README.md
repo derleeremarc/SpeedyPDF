@@ -16,7 +16,11 @@ Schneller, schlanker PDF-Editor für Windows – geschrieben in Rust (egui + PDF
 - **Elemente** verschieben, an der Ecke vergrößern, Strg+C / Strg+X / Strg+V, Entf
 - **Bild aus der PDF kopieren**: Rechtsklick auf ein Bild in der PDF
 - **Als Bild exportieren**: PNG/JPG, 72–600 dpi, alle/aktuelle/Bereich
-- **Drucken** (Strg+P) über den Windows-Druckdialog
+- **Drucken** (Strg+P) mit Vorschau: Drucker und Druckereinstellungen, Seitenbereich, Kopien,
+  Größe (große Seiten verkleinern / an Blatt anpassen / Originalgröße)
+- **Formulare ausfüllen**: Felder sind hellblau hinterlegt – Textfeld anklicken und tippen (Tab springt
+  zum nächsten Feld, Enter übernimmt, Esc bricht ab), Kontrollkästchen und Optionsfelder per Klick,
+  Auswahllisten über ein Menü; Werte werden als echte Formularwerte gespeichert
 - **Seiten sortieren**: Vorschaubilder in der Seitenleiste per Drag & Drop verschieben – oder „Seiten“ öffnen:
   Übersicht aller Seiten, mehrere wählen (Strg/Umschalt+Klick), ziehen, drehen, löschen, Reihenfolge umkehren
 - **PDFs zusammenfügen**: Ebenen-Symbol oder mehrere PDFs ins Fenster ziehen, Reihenfolge festlegen, fertig

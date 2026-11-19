@@ -3,6 +3,7 @@
 mod ui;
 
 use crate::export::{self, Format};
+use crate::forms::{self, Change, Field, FieldKind};
 use crate::i18n::{self, t, Lang};
 use crate::items::{ImageData, Item, Kind, HIGHLIGHT_COLORS, INK_COLORS};
 use crate::pdf::{self, Document, LoadError, Out, PageChar};
@@ -59,8 +60,8 @@ impl Tool {
     fn hint(self) -> &'static str {
         match self {
             Tool::Select => t(
-                "Text auswählen und kopieren. Elemente anklicken und ziehen, an der Ecke vergrößern, Doppelklick bearbeitet Text.",
-                "Select and copy text. Click and drag elements, resize at the corner, double-click to edit text.",
+                "Text auswählen und kopieren. Elemente anklicken und ziehen, an der Ecke vergrößern, Doppelklick bearbeitet Text. Formularfelder anklicken zum Ausfüllen.",
+                "Select and copy text. Click and drag elements, resize at the corner, double-click to edit text. Click form fields to fill them in.",
             ),
             Tool::Highlight => t(
                 "Über Text ziehen, um ihn zu markieren – oder auf freier Fläche einen Bereich aufziehen.",
@@ -95,6 +96,20 @@ struct PwDlg {
     new: String,
     repeat: String,
     focused: bool,
+}
+
+/// Laufende Eingabe in ein Formular-Textfeld
+struct FormEdit {
+    page: usize,
+    field: Field,
+    text: String,
+    focus: bool,
+}
+
+/// Geöffnete Auswahl einer Klappliste bzw. eines Listenfelds
+struct FormMenu {
+    page: usize,
+    field: Field,
 }
 
 /// Laufende Bearbeitung einer Textzeile der PDF
@@ -139,6 +154,52 @@ struct Search {
     current: usize,
 }
 
+/// Druckdialog mit Vorschau
+struct PrintDlg {
+    printers: Vec<String>,
+    printer: usize,
+    /// Treibereinstellungen (DEVMODE) des gewählten Druckers
+    devmode: Option<Vec<u8>>,
+    paper: print::Paper,
+    mode: u8, // 0 = alle, 1 = aktuelle, 2 = Bereich
+    from: usize,
+    to: usize,
+    current: usize,
+    copies: usize,
+    scale: print::Scale,
+    /// angezeigte Seite: Index in `pages()`
+    preview: usize,
+    /// zu druckende PDF (inkl. eingefügter Elemente) und ihr Passwort
+    bytes: Vec<u8>,
+    password: Option<String>,
+    doc: Option<pdf::Doc>,
+    /// Seitengrößen (Anzeige, Punkt)
+    sizes: Vec<Vec2>,
+    /// Vorschaubild: (Seite, gedreht, Breite in Pixel) → Textur
+    tex: Option<((usize, bool, u32), TextureHandle)>,
+}
+
+impl PrintDlg {
+    fn pages(&self) -> Vec<usize> {
+        let n = self.sizes.len();
+        match self.mode {
+            1 => vec![self.current.min(n.saturating_sub(1))],
+            2 => {
+                let a = self.from.clamp(1, n) - 1;
+                let b = self.to.clamp(1, n) - 1;
+                (a.min(b)..=a.max(b)).collect()
+            }
+            _ => (0..n).collect(),
+        }
+    }
+
+    /// Anderen Drucker wählen bzw. Einstellungen übernehmen: Papier neu abfragen.
+    fn refresh_paper(&mut self) {
+        let name = &self.printers[self.printer];
+        self.paper = print::paper(name, self.devmode.as_deref()).unwrap_or(print::Paper::A4);
+    }
+}
+
 struct ExportDlg {
     fmt: Format,
     dpi: u32,
@@ -177,6 +238,8 @@ struct Settings {
     text_bold: bool,
     /// None = Systemsprache
     lang: Option<Lang>,
+    /// zuletzt gewählter Drucker
+    printer: Option<String>,
 }
 
 impl Default for Settings {
@@ -191,6 +254,7 @@ impl Default for Settings {
             text_size: 14.0,
             text_bold: false,
             lang: None,
+            printer: None,
         }
     }
 }
@@ -208,6 +272,8 @@ enum PageOp {
     Password(Option<String>),
     /// Textzeile ersetzen: Seite, Textobjekte, neuer Text
     EditText(usize, Vec<usize>, String),
+    /// Formularfeld ausfüllen: Seite, Widget-Index, Änderung
+    FillField(usize, usize, Change),
 }
 
 /// Reihenfolge, wenn die Seiten `moving` vor die (alte) Position `before` verschoben werden.
@@ -294,6 +360,10 @@ pub struct SpeedyApp {
     /// bearbeitbare Textzeilen je Seite
     lines: HashMap<usize, Arc<Vec<pdf::TextLine>>>,
     line_edit: Option<LineEdit>,
+    /// ausfüllbare Formularfelder je Seite
+    fields: HashMap<usize, Arc<Vec<Field>>>,
+    form_edit: Option<FormEdit>,
+    form_menu: Option<FormMenu>,
     image_tex: HashMap<u64, TextureHandle>,
 
     selection: Option<TextSel>,
@@ -305,6 +375,7 @@ pub struct SpeedyApp {
 
     search: Search,
     export_dlg: Option<ExportDlg>,
+    print_dlg: Option<PrintDlg>,
     job: Option<Job>,
     password: Option<PasswordPrompt>,
     pw_dlg: Option<PwDlg>,
@@ -405,6 +476,9 @@ impl SpeedyApp {
             chars: HashMap::new(),
             lines: HashMap::new(),
             line_edit: None,
+            fields: HashMap::new(),
+            form_edit: None,
+            form_menu: None,
             image_tex: HashMap::new(),
             selection: None,
             selected_item: None,
@@ -414,6 +488,7 @@ impl SpeedyApp {
             ctx_page_point: None,
             search: Search::default(),
             export_dlg: None,
+            print_dlg: None,
             job: None,
             password: None,
             pw_dlg: None,
@@ -557,6 +632,8 @@ impl SpeedyApp {
         self.chars.clear();
         self.lines.clear();
         self.line_edit = None;
+        self.fields.clear();
+        self.form_menu = None;
         self.search.results.clear();
         self.search.done_query.clear();
         t
@@ -805,6 +882,8 @@ impl SpeedyApp {
         self.clear_caches();
         self.selected_item = None;
         self.editing = None;
+        self.form_edit = None;
+        self.form_menu = None;
         self.drag = Drag::None;
         self.current_page = 0;
         self.page_input = "1".into();
@@ -823,6 +902,7 @@ impl SpeedyApp {
         self.page_sel.clear();
         self.chars.clear();
         self.lines.clear();
+        self.fields.clear();
         self.selection = None;
         self.search.done_query.clear();
         self.search.results.clear();
@@ -891,6 +971,9 @@ impl SpeedyApp {
 
     /// Speichert; `as_new` erzwingt „Speichern unter“. `true`, wenn sofort gespeichert wurde.
     fn save(&mut self, as_new: bool) -> bool {
+        // laufende Eingaben (Textzeile, Formularfeld) zuerst übernehmen
+        self.finish_line_edit(true);
+        self.finish_form_edit(true);
         let Some(doc) = &self.doc else { return false };
         let location = doc.path.as_ref().map(|p| p.display().to_string());
         let name = doc.name.clone().unwrap_or_default();
@@ -1111,6 +1194,8 @@ impl SpeedyApp {
         self.selected_item = None;
         self.editing = None;
         self.line_edit = None;
+        self.form_edit = None;
+        self.form_menu = None;
         self.dirty = true;
     }
 
@@ -1121,7 +1206,7 @@ impl SpeedyApp {
         let Some(doc) = &mut self.doc else { return };
         let snap = Snapshot { bytes: doc.bytes.clone(), password: doc.password.clone(), items: self.items.clone() };
         // Seitenzahl und -reihenfolge bleiben gleich: Auswahl behalten (z. B. zweimal drehen = 180°)
-        let keep_sel = matches!(op, PageOp::Rotate(..) | PageOp::EditText(..) | PageOp::Password(_));
+        let keep_sel = matches!(op, PageOp::Rotate(..) | PageOp::EditText(..) | PageOp::FillField(..) | PageOp::Password(_));
         let res: Result<(), String> = match op {
             PageOp::Rotate(pages, cw) => {
                 let old = doc.pages.clone();
@@ -1182,6 +1267,7 @@ impl SpeedyApp {
                 }
             }),
             PageOp::EditText(page, objs, text) => doc.replace_text(page, &objs, &text),
+            PageOp::FillField(page, annot, change) => doc.fill_field(page, annot, &change),
             PageOp::Password(pw) => {
                 let removing = pw.is_none();
                 doc.set_password(pw).map(|_| {
@@ -1265,6 +1351,76 @@ impl SpeedyApp {
         if apply && text != le.line.text {
             self.page_op(PageOp::EditText(le.page, le.line.objs, text));
         }
+    }
+
+    fn page_fields(&mut self, i: usize) -> Arc<Vec<Field>> {
+        if let Some(c) = self.fields.get(&i) {
+            return c.clone();
+        }
+        let c = Arc::new(self.doc.as_ref().map(|d| forms::fields_of(d, i)).unwrap_or_default());
+        self.fields.insert(i, c.clone());
+        c
+    }
+
+    /// Formularfeld unter einem Punkt (kleinstes zuerst).
+    fn field_at(&mut self, page: usize, p: Pos2) -> Option<Field> {
+        let tol = if platform::TOUCH { 4.0 / self.zoom } else { 0.0 };
+        self.page_fields(page)
+            .iter()
+            .filter(|f| f.rect.expand(tol).contains(p))
+            .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+            .cloned()
+    }
+
+    /// Klick auf ein Formularfeld: Text eingeben, umschalten oder Auswahl öffnen.
+    fn activate_field(&mut self, page: usize, field: Field) {
+        self.selected_item = None;
+        self.selection = None;
+        match &field.kind {
+            FieldKind::Text { .. } => {
+                self.form_edit = Some(FormEdit { page, text: field.value.clone(), field, focus: true });
+            }
+            FieldKind::Check { .. } => self.page_op(PageOp::FillField(page, field.annot, Change::Click)),
+            FieldKind::Radio { checked } => {
+                if !checked {
+                    self.page_op(PageOp::FillField(page, field.annot, Change::Click));
+                }
+            }
+            FieldKind::Choice { options, .. } => {
+                if !options.is_empty() {
+                    self.form_menu = Some(FormMenu { page, field });
+                }
+            }
+        }
+    }
+
+    /// Eingabe in ein Formular-Textfeld beenden; `apply` = Wert in die PDF schreiben.
+    /// Gibt Seite und Widget-Index des Felds zurück.
+    fn finish_form_edit(&mut self, apply: bool) -> Option<(usize, usize)> {
+        let fe = self.form_edit.take()?;
+        if apply && fe.text != fe.field.value {
+            self.page_op(PageOp::FillField(fe.page, fe.field.annot, Change::Text(fe.text)));
+        }
+        Some((fe.page, fe.field.annot))
+    }
+
+    /// Nächstes (bzw. vorheriges) Textfeld nach dem Feld `annot` auf Seite `page` – auch auf
+    /// den folgenden (bzw. vorherigen) Seiten.
+    fn next_text_field(&mut self, page: usize, annot: usize, back: bool) -> Option<(usize, Field)> {
+        let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+        let order: Vec<usize> = if back { (0..=page).rev().collect() } else { (page..n).collect() };
+        for pi in order {
+            let fs = self.page_fields(pi);
+            let mut it: Vec<&Field> = fs.iter().filter(|f| f.is_text()).collect();
+            if back {
+                it.reverse();
+            }
+            let hit = it.into_iter().find(|f| pi != page || if back { f.annot < annot } else { f.annot > annot });
+            if let Some(f) = hit {
+                return Some((pi, f.clone()));
+            }
+        }
+        None
     }
 
     fn page_chars(&mut self, i: usize) -> Arc<Vec<PageChar>> {
@@ -1388,6 +1544,7 @@ impl SpeedyApp {
 
     fn finish_editing(&mut self) {
         self.finish_line_edit(true);
+        self.finish_form_edit(true);
         if let Some(id) = self.editing.take() {
             if let Some(Item { kind: Kind::Text { text, .. }, .. }) = self.item(id) {
                 if text.trim().is_empty() {
@@ -1743,6 +1900,8 @@ impl SpeedyApp {
     }
 
     fn start_print(&mut self) {
+        self.finish_line_edit(true);
+        self.finish_form_edit(true);
         let Some(doc) = &self.doc else { return };
         if self.job.is_some() {
             return;
@@ -1757,7 +1916,12 @@ impl SpeedyApp {
         }
         #[cfg(not(target_os = "android"))]
         {
-            let Some(req) = print::dialog(doc.page_count(), self.current_page) else { return };
+            let (printers, def) = print::printers();
+            if printers.is_empty() {
+                self.error = Some(t("Es ist kein Drucker eingerichtet.", "No printer is set up.").into());
+                return;
+            }
+            let password = doc.password.clone();
             let bytes = match self.output_bytes() {
                 Ok(b) => b,
                 Err(e) => {
@@ -1765,9 +1929,51 @@ impl SpeedyApp {
                     return;
                 }
             };
-            let pw = doc.password.clone();
-            self.job = Some(Job::Print(print::start(bytes, pw, req, self.file_stem())));
+            let pdoc = pdf::load(&bytes, password.as_deref()).ok();
+            let sizes: Vec<Vec2> = match &pdoc {
+                Some(d) => d.pages().iter().map(|p| pdf::page_info(&p).size).collect(),
+                None => doc.pages.iter().map(|p| p.size).collect(),
+            };
+            let last = self.s.printer.as_ref().and_then(|n| printers.iter().position(|p| p == n));
+            let printer = last.or(def).unwrap_or(0);
+            let devmode = print::default_settings(&printers[printer]);
+            let n = sizes.len();
+            let mut dlg = PrintDlg {
+                printers,
+                printer,
+                devmode,
+                paper: print::Paper::A4,
+                mode: 0,
+                from: 1,
+                to: n,
+                current: self.current_page,
+                copies: 1,
+                scale: print::Scale::Shrink,
+                preview: 0,
+                bytes,
+                password,
+                doc: pdoc,
+                sizes,
+                tex: None,
+            };
+            dlg.refresh_paper();
+            self.print_dlg = Some(dlg);
         }
+    }
+
+    /// Druckdialog bestätigt: Auftrag starten.
+    fn run_print(&mut self, dlg: PrintDlg) {
+        let name = dlg.printers[dlg.printer].clone();
+        let pages = dlg.pages();
+        let Some(req) = print::request(&name, dlg.devmode.as_deref(), &pages, dlg.copies, dlg.scale) else {
+            self.error = Some(t("Der Drucker konnte nicht angesprochen werden.", "Could not connect to the printer.").into());
+            return;
+        };
+        self.s.printer = Some(name);
+        self.save_settings_now = true;
+        let PrintDlg { bytes, password, doc, .. } = dlg;
+        drop(doc);
+        self.job = Some(Job::Print(print::start(bytes, password, req, self.file_stem())));
     }
 
     /// Android: PDF über „Teilen“ an andere Apps geben.
@@ -1895,7 +2101,7 @@ impl SpeedyApp {
     // Tastatur & Zwischenablage
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.password.is_some() || self.pw_dlg.is_some() || self.export_dlg.is_some() || self.error.is_some() || self.merge.is_some() || self.about {
+        if self.password.is_some() || self.pw_dlg.is_some() || self.export_dlg.is_some() || self.print_dlg.is_some() || self.error.is_some() || self.merge.is_some() || self.about {
             return;
         }
         let typing = ctx.egui_wants_keyboard_input() || self.editing.is_some();
@@ -2204,6 +2410,8 @@ impl SpeedyApp {
             self.paint_drag_preview(&painter, &rects, origin);
             self.text_editor(ui, &rects, origin);
             self.line_editor(ui, &rects, origin);
+            self.form_editor(ui, &rects, origin);
+            self.form_menu(ui, &rects, origin);
         });
         let clamped = out.state.clamped_offset();
         // am Rand angekommen → Nachlaufen in dieser Richtung beenden
@@ -2354,6 +2562,20 @@ impl SpeedyApp {
             }
         }
 
+        // Formularfelder dezent hervorheben (wie in anderen PDF-Programmen)
+        if self.tool == Tool::Select {
+            let fields = self.page_fields(page);
+            let hover = ui.ctx().pointer_hover_pos();
+            for f in fields.iter() {
+                let r = ts(f.rect);
+                let hot = !platform::TOUCH && hover.is_some_and(|h| r.contains(h));
+                painter.rect_filled(r, 1.0, Color32::from_rgba_unmultiplied(40, 110, 230, if hot { 45 } else { 22 }));
+                if hot {
+                    painter.rect_stroke(r, 1.0, Stroke::new(1.0, Color32::from_rgb(30, 110, 230)), StrokeKind::Outside);
+                }
+            }
+        }
+
         // Text ändern: änderbare Zeilen dezent umrahmen, die bearbeitete Zeile abdecken
         if self.tool == Tool::EditText {
             let lines = self.page_lines(page);
@@ -2434,6 +2656,12 @@ impl SpeedyApp {
                             CursorIcon::ResizeNwSe
                         } else if self.item_at(pi, p).is_some() {
                             CursorIcon::Move
+                        } else if let Some(f) = self.field_at(pi, p) {
+                            if f.is_text() {
+                                CursorIcon::Text
+                            } else {
+                                CursorIcon::PointingHand
+                            }
                         } else if Self::char_at(&self.page_chars(pi), p, 0.5).is_some() {
                             CursorIcon::Text
                         } else {
@@ -2524,6 +2752,11 @@ impl SpeedyApp {
                         let hit = if self.tool == Tool::Select { self.item_at(pi, p) } else { None };
                         self.selected_item = hit;
                         self.selection = None;
+                        if hit.is_none() && self.tool == Tool::Select {
+                            if let Some(f) = self.field_at(pi, p) {
+                                self.activate_field(pi, f);
+                            }
+                        }
                     }
                     Tool::EditText => {
                         self.selected_item = None;
@@ -2855,6 +3088,121 @@ impl SpeedyApp {
         } else if enter || !r.has_focus() {
             self.finish_line_edit(true);
             ui.ctx().memory_mut(|m| m.stop_text_input());
+        }
+    }
+
+    /// Eingabefeld über dem Formular-Textfeld, das gerade ausgefüllt wird.
+    fn form_editor(&mut self, ui: &mut Ui, rects: &[Rect], origin: Pos2) {
+        if self.form_edit.is_some() && self.tool != Tool::Select {
+            self.finish_form_edit(true);
+        }
+        let Some(fe) = &mut self.form_edit else { return };
+        let Some(pr) = rects.get(fe.page) else { return };
+        let z = self.zoom;
+        let FieldKind::Text { multiline, password } = fe.field.kind else { return };
+        let page_min = origin + pr.min.to_vec2();
+        let rect = Rect::from_min_max(page_min + fe.field.rect.min.to_vec2() * z, page_min + fe.field.rect.max.to_vec2() * z);
+        // Schriftgröße passend zur Feldhöhe (einzeilig) bzw. normal (mehrzeilig)
+        let pt = if multiline { 11.0 } else { (fe.field.rect.height() * 0.62).clamp(6.0, 14.0) };
+        let size = (pt * z).max(8.0);
+        let mut text = std::mem::take(&mut fe.text);
+        let focus = std::mem::replace(&mut fe.focus, false);
+        ui.painter().rect_filled(rect, 1.0, Color32::WHITE);
+        ui.painter().rect_stroke(rect.expand(1.0), 2.0, Stroke::new(1.5, Color32::from_rgb(30, 110, 230)), StrokeKind::Outside);
+        let pad = (2.0 * z).clamp(1.0, 6.0);
+        let inner = if multiline {
+            rect.shrink(pad)
+        } else {
+            Rect::from_center_size(rect.center(), vec2(rect.width() - 2.0 * pad, size * 1.3))
+        };
+        // Tab und Strg+Enter vor dem Eingabefeld abfangen (mehrzeilig würde es sie einfügen)
+        let back = ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab));
+        let tab = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+        let cmd_enter = multiline && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        let te = if multiline { TextEdit::multiline(&mut text) } else { TextEdit::singleline(&mut text) };
+        let r = ui.put(
+            inner,
+            te.id(Id::unique("form_edit"))
+                .font(FontId::new(size, self.text_family(false)))
+                .text_color(Color32::BLACK)
+                .password(password)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .desired_width(f32::INFINITY)
+                .lock_focus(true)
+                .background_color(Color32::TRANSPARENT),
+        );
+        if !ui.clip_rect().contains_rect(rect.expand(8.0)) {
+            ui.scroll_to_rect(rect.expand(24.0), Some(Align::Center));
+        }
+        if let Some(fe) = &mut self.form_edit {
+            fe.text = text;
+        }
+        if focus {
+            r.request_focus();
+            return;
+        }
+        // Esc verbrauchen, sonst setzt die Tastaturbehandlung danach auch das Werkzeug zurück
+        let esc = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let enter = cmd_enter || (!multiline && ui.input(|i| i.key_pressed(Key::Enter)));
+        if esc {
+            self.form_edit = None;
+            ui.ctx().memory_mut(|m| m.stop_text_input());
+        } else if tab || back {
+            // Tab: übernehmen und ins nächste (Umschalt+Tab: vorherige) Textfeld springen
+            if let Some((page, annot)) = self.finish_form_edit(true) {
+                match self.next_text_field(page, annot, back) {
+                    Some((pi, f)) => self.form_edit = Some(FormEdit { page: pi, text: f.value.clone(), field: f, focus: true }),
+                    None => ui.ctx().memory_mut(|m| m.stop_text_input()),
+                }
+            }
+        } else if enter || !r.has_focus() {
+            self.finish_form_edit(true);
+            ui.ctx().memory_mut(|m| m.stop_text_input());
+        }
+    }
+
+    /// Auswahl für Klapplisten und Listenfelder.
+    fn form_menu(&mut self, ui: &mut Ui, rects: &[Rect], origin: Pos2) {
+        if self.form_menu.is_some() && self.tool != Tool::Select {
+            self.form_menu = None;
+        }
+        let Some(fm) = &self.form_menu else { return };
+        let Some(pr) = rects.get(fm.page) else { return };
+        let FieldKind::Choice { options, selected } = &fm.field.kind else { return };
+        let z = self.zoom;
+        let page_min = origin + pr.min.to_vec2();
+        let rect = Rect::from_min_max(page_min + fm.field.rect.min.to_vec2() * z, page_min + fm.field.rect.max.to_vec2() * z);
+        ui.painter().rect_stroke(rect.expand(1.0), 2.0, Stroke::new(1.5, Color32::from_rgb(30, 110, 230)), StrokeKind::Outside);
+        let (page, annot, selected) = (fm.page, fm.field.annot, *selected);
+        let mut pick = None;
+        let area = egui::Area::new(Id::unique("form_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.left_bottom() + vec2(0.0, 3.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(rect.width().max(120.0));
+                    ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for (i, o) in options.iter().enumerate() {
+                            let label = if o.is_empty() { " " } else { o.as_str() };
+                            if ui.selectable_label(selected == Some(i), label).clicked() {
+                                pick = Some(i);
+                            }
+                        }
+                    });
+                });
+            });
+        let pressed = ui.input(|i| i.pointer.any_pressed());
+        let on_menu = area.response.contains_pointer();
+        let on_field = ui.ctx().pointer_hover_pos().is_some_and(|p| rect.contains(p));
+        let esc = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        if let Some(i) = pick {
+            self.form_menu = None;
+            if Some(i) != selected {
+                self.page_op(PageOp::FillField(page, annot, Change::Select(i)));
+            }
+        } else if esc || (pressed && !on_menu && !on_field) {
+            self.form_menu = None;
         }
     }
 
