@@ -72,6 +72,13 @@ Docker-Logs ggf. begrenzen (z. B. in `/etc/docker/daemon.json`: `"log-opts": {"m
 2. `SpeedyPDF-x.y.z.dmg` nach `public/download/` kopieren (alte löschen).
 3. In `index.html` und `en/index.html` im Abschnitt `#mac` Dateiname, Version, Grösse und SHA-256 anpassen.
 
+## Neue Linux-Version
+
+1. GitHub → Actions → „Linux-Pakete“ → Run workflow; AppImage und .deb liegen danach als Artefakt beim Lauf
+   (Grössen und SHA-256 stehen im Protokoll des Schritts „AppImage und .deb bauen“).
+2. `SpeedyPDF-x.y.z-x86_64.AppImage` und `speedypdf_x.y.z_amd64.deb` nach `public/download/` kopieren (alte löschen).
+3. In `index.html` und `en/index.html` im Abschnitt `#linux` Dateinamen, Version, Grössen und SHA-256 anpassen.
+
 ## Wenn die Android-App öffentlich ist
 
 1. QR-Code für `https://play.google.com/store/apps/details?id=ch.sabineundmarc.speedypdf` als

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SpeedyPDF – fast, lean PDF editor</title>
-<meta name="description" content="SpeedyPDF: view, highlight, annotate, sort and merge PDFs – for Windows, Mac and Android. No account, no ads, no internet access.">
+<meta name="description" content="SpeedyPDF: view, highlight, annotate, sort and merge PDFs – for Windows, Mac, Linux and Android. No account, no ads, no internet access.">
 <link rel="alternate" hreflang="de" href="https://speedypdf.sabineundmarc.ch/">
 <link rel="alternate" hreflang="en" href="https://speedypdf.sabineundmarc.ch/en/">
 <link rel="icon" href="/favicon.ico?v=3" sizes="any">
@@ -15,7 +15,7 @@
 <meta property="og:site_name" content="SpeedyPDF">
 <meta property="og:locale" content="en_US">
 <meta property="og:title" content="SpeedyPDF – fast, lean PDF editor">
-<meta property="og:description" content="Highlight, annotate, sort and merge PDFs – for Windows, Mac and Android. No account, no ads.">
+<meta property="og:description" content="Highlight, annotate, sort and merge PDFs – for Windows, Mac, Linux and Android. No account, no ads.">
 <meta property="og:url" content="https://speedypdf.sabineundmarc.ch/en/">
 <meta property="og:image" content="https://speedypdf.sabineundmarc.ch/img/og-en.jpg?v=3">
 <meta property="og:image:type" content="image/jpeg">
@@ -33,6 +33,7 @@
     <nav aria-label="Main navigation">
       <a href="#windows">Windows</a>
       <a href="#mac">Mac</a>
+      <a href="#linux">Linux</a>
       <a href="#android">Android</a>
       <a href="#speedy">Speedy</a>
       <a href="https://speedycapture.sabineundmarc.ch/en/">SpeedyCapture</a>
@@ -57,6 +58,7 @@
       <div class="actions">
         <a class="btn btn-red" href="#windows"><span class="mi" aria-hidden="true">desktop_windows</span>For Windows</a>
         <a class="btn btn-ghost" href="#mac"><span class="mi" aria-hidden="true">laptop_mac</span>For Mac</a>
+        <a class="btn btn-ghost" href="#linux"><span class="mi" aria-hidden="true">computer</span>For Linux</a>
         <a class="btn btn-ghost" href="#android"><span class="mi" aria-hidden="true">android</span>For Android</a>
       </div>
       <ul class="pills">
@@ -189,7 +191,40 @@
   </div>
 </section>
 
-<section id="android" class="platform alt" aria-labelledby="a-title">
+<section id="linux" class="platform alt" aria-labelledby="l-title">
+  <div class="wrap">
+    <div class="ph"><span class="mi" aria-hidden="true">computer</span><h2 id="l-title">Linux</h2><span class="badge ok">New</span></div>
+    <p class="sub">The desktop version for Linux (x86_64) – as an AppImage for almost any distribution or as a .deb for Ubuntu, Debian and Linux Mint. Printing via CUPS with preview, open PDFs by double-click, runs on Wayland and X11.</p>
+    <div class="cols">
+      <div>
+        <div class="panel">
+          <h3>Download the app</h3>
+          <a class="btn btn-red" href="/download/SpeedyPDF-1.7.0-x86_64.AppImage" download><span class="mi" aria-hidden="true">download</span>AppImage (12.1 MB)</a>
+          <a class="btn btn-ghost" href="/download/speedypdf_1.7.0_amd64.deb" download><span class="mi" aria-hidden="true">download</span>.deb (9.6 MB)</a>
+          <ul class="facts">
+            <li><span>Version</span><span>1.7.0</span></li>
+            <li><span>System</span><span>64-bit Linux (x86_64), e.g. Ubuntu 22.04 or later</span></li>
+            <li><span>Languages</span><span>German, English</span></li>
+          </ul>
+          <details class="hash"><summary>Checksums (SHA-256)</summary><p>Lets you check that the download is unchanged (Terminal: <code>sha256sum</code>).</p><p>AppImage:</p><code>a9767035471ac002b65855fe587ac385300ebf7ff980c714c8fcdfc81fd9b953</code><p>.deb:</p><code>fea7a0954b89901f7c47714cb3ad6d0d0bb8ae606194069653f299131168c62c</code></details>
+        </div>
+        <div class="panel">
+          <h3>Installation</h3>
+          <ol class="steps">
+            <li><b>AppImage</b> (no installation): download it, allow “Run as program” in the file properties (or <code>chmod +x</code>) and double-click it.</li>
+            <li><b>.deb</b> (Ubuntu, Debian, Mint): double-click the file or run <code>sudo apt install ./speedypdf_1.7.0_amd64.deb</code> in a terminal. SpeedyPDF then appears in the app menu.</li>
+            <li>To make it the default for PDFs: click “Make SpeedyPDF the default PDF app” in SpeedyPDF.</li>
+          </ol>
+        </div>
+      </div>
+      <div class="viewer">
+        <div class="stage"><img src="/img/linux/start.webp" width="1024" height="640" loading="lazy" alt="SpeedyPDF on Linux with an open PDF"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="android" class="platform" aria-labelledby="a-title">
   <div class="wrap">
     <div class="ph"><span class="mi" aria-hidden="true">android</span><h2 id="a-title">Android</h2><span class="badge test">Testing</span></div>
     <p class="sub">The same features with touch controls: swipe to scroll, pinch to zoom, tools at the bottom within thumb's reach. “Open with SpeedyPDF” straight from mail, Files and other apps.</p>

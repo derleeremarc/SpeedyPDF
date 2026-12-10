@@ -1,6 +1,6 @@
 # SpeedyPDF
 
-Schneller, schlanker PDF-Editor für Windows, macOS und Android – geschrieben in Rust (egui + PDFium).
+Schneller, schlanker PDF-Editor für Windows, macOS, Linux und Android – geschrieben in Rust (egui + PDFium).
 Deutsch und Englisch (folgt der Systemsprache, umschaltbar im Katzen-Menü → Sprache).
 
 ## Funktionen
@@ -85,6 +85,24 @@ Lokal auf einem Mac: Xcode, Rust, Zertifikat „Developer ID Application“, ges
 
 Das Skript lädt PDFium (gleicher Build wie unter Windows, Universal arm64 + x86_64) nach `vendor/pdfium-mac`.
 Für `cargo run` auf dem Mac muss es einmal gelaufen sein.
+
+## Linux
+
+Gleicher Code wie unter Windows. Drucken über CUPS (`lpstat`/`lpoptions`/`lp`, `src/print/cups.rs`) mit
+dem eigenen Druckdialog samt Vorschau; Papier wird direkt im Dialog gewählt. Schriften über fontconfig,
+Standardprogramm über `xdg-mime`, Rückfrage bei ungespeicherten Änderungen über `zenity` oder `kdialog`,
+Word-Dateien über LibreOffice. Läuft unter Wayland und X11.
+
+Gebaut wird in GitHub Actions (Actions → „Linux-Pakete“ → Run workflow) auf Ubuntu 22.04: Tests, AppImage,
+.deb und eine Startprobe mit Bildschirmfoto. Lokal auf Linux (Rust, curl, dpkg-deb):
+
+```bash
+./build-linux.sh        # dist/SpeedyPDF-<version>-x86_64.AppImage und dist/speedypdf_<version>_amd64.deb
+```
+
+Das Skript lädt PDFium (gleicher Build wie unter Windows) nach `vendor/pdfium-linux`; für `cargo run` unter
+Linux muss es einmal gelaufen sein. Das AppImage legt beim Festlegen als Standardprogramm selbst einen
+Menüeintrag in `~/.local/share/applications` an.
 
 ## Standardprogramm
 
