@@ -1284,7 +1284,7 @@ impl SpeedyApp {
         ui.menu_button(il(IC_LANG, t("Sprache", "Language")), |ui| {
             let cur = self.s.lang;
             let mut pick = None;
-            if ui.radio(cur.is_none(), if platform::TOUCH { t("Wie Android", "Same as Android") } else if cfg!(target_os = "macos") { t("Wie macOS", "Same as macOS") } else { t("Wie Windows", "Same as Windows") }).clicked() {
+            if ui.radio(cur.is_none(), if platform::TOUCH { t("Wie Android", "Same as Android") } else if cfg!(target_os = "macos") { t("Wie macOS", "Same as macOS") } else if cfg!(target_os = "linux") { t("Wie System", "Same as system") } else { t("Wie Windows", "Same as Windows") }).clicked() {
                 pick = Some(None);
             }
             if ui.radio(cur == Some(Lang::De), "Deutsch").clicked() {
@@ -1303,15 +1303,21 @@ impl SpeedyApp {
         });
         ui.separator();
         // macOS: Standard-App wird im Finder festgelegt („Informationen“ → „Öffnen mit“)
-        if cfg!(windows) {
+        if cfg!(any(windows, target_os = "linux")) {
         let label = if self.is_default {
             il(IC_CHECK, t("SpeedyPDF ist Standard-PDF-Programm", "SpeedyPDF is the default PDF app"))
         } else {
             il(IC_STAR, t("Als Standard-PDF-Programm festlegen …", "Set as default PDF app …"))
         };
-        if ui.button(label).on_hover_text(t("Öffnet die Windows-Einstellungen für Standard-Apps", "Opens the Windows default apps settings")).clicked() {
+        let tip = if cfg!(windows) {
+            t("Öffnet die Windows-Einstellungen für Standard-Apps", "Opens the Windows default apps settings")
+        } else {
+            t("PDF-Dateien künftig mit SpeedyPDF öffnen", "Open PDF files with SpeedyPDF from now on")
+        };
+        if ui.button(label).on_hover_text(tip).clicked() {
             ui.close();
             platform::open_default_settings();
+            self.is_default = platform::is_default();
         }
         }
         if ui.button(il(IC_INFO, t("Über SpeedyPDF", "About SpeedyPDF"))).clicked() {
@@ -2216,6 +2222,7 @@ impl SpeedyApp {
                     .fill(Color32::TRANSPARENT);
                 if ui.add(b).clicked() {
                     platform::open_default_settings();
+                    self.is_default = platform::is_default();
                 }
             }
         });
@@ -2460,7 +2467,7 @@ impl SpeedyApp {
                                 d.refresh_paper();
                                 d.tex = None;
                             }
-                            if ui.button(t("Druckereinstellungen …", "Printer settings …")).on_hover_text(t("Papier, Ausrichtung, Farbe, Qualität …", "Paper, orientation, colour, quality …")).clicked() {
+                            if cfg!(windows) && ui.button(t("Druckereinstellungen …", "Printer settings …")).on_hover_text(t("Papier, Ausrichtung, Farbe, Qualität …", "Paper, orientation, colour, quality …")).clicked() {
                                 if let Some(dm) = print::properties(&d.printers[d.printer], d.devmode.as_deref()) {
                                     d.devmode = Some(dm);
                                     d.refresh_paper();
@@ -2471,7 +2478,31 @@ impl SpeedyApp {
                         ui.end_row();
 
                         ui.label(RichText::new(t("Papier", "Paper")).color(MUTED));
-                        ui.label(paper_label(d.paper.size));
+                        if d.papers.is_empty() {
+                            ui.label(paper_label(d.paper.size));
+                        } else {
+                            // Linux: Papier direkt wählen (CUPS kennt keinen Treiberdialog)
+                            let label = |code: &str, size: Option<Vec2>| match size {
+                                Some(s) => paper_label(s),
+                                None => code.split_once('=').map(|(_, v)| v).unwrap_or(code).to_string(),
+                            };
+                            let current = d.devmode.as_deref().and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("").to_string();
+                            let shown = d.papers.iter().find(|(c, _)| *c == current).map(|(c, s)| label(c, *s)).unwrap_or_else(|| paper_label(d.paper.size));
+                            let mut pick = None;
+                            egui::ComboBox::from_id_salt("paper").width(210.0).selected_text(shown).show_ui(ui, |ui| {
+                                for (code, size) in &d.papers {
+                                    if ui.selectable_label(*code == current, label(code, *size)).clicked() {
+                                        pick = Some(code.clone());
+                                    }
+                                }
+                            });
+                            if let Some(code) = pick {
+                                d.devmode = Some(code.into_bytes());
+                                let name = d.printers[d.printer].clone();
+                                d.paper = print::paper(&name, d.devmode.as_deref()).unwrap_or(print::Paper::A4);
+                                d.tex = None;
+                            }
+                        }
                         ui.end_row();
 
                         ui.label(RichText::new(t("Seiten", "Pages")).color(MUTED));

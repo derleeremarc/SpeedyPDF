@@ -1,4 +1,5 @@
-//! Drucken unter Windows (GDI) mit eigenem Druckdialog samt Vorschau.
+//! Drucken mit eigenem Druckdialog samt Vorschau: Windows über GDI, Linux über CUPS (`print/cups.rs`).
+//! (macOS nutzt den Systemdialog, siehe `macos.rs`.)
 
 #[allow(unused_imports)]
 use crate::pdf;
@@ -58,7 +59,15 @@ pub fn place(page: Vec2, area: Vec2, scale: Scale) -> (bool, Rect) {
 
 /// Gewählte Einstellungen, bereit zum Drucken.
 pub struct Request {
+    #[cfg(windows)]
     hdc: usize,
+    #[cfg(target_os = "linux")]
+    printer: String,
+    /// Papier als CUPS-Option, z. B. „PageSize=A4“
+    #[cfg(target_os = "linux")]
+    media: Option<String>,
+    #[cfg(target_os = "linux")]
+    copies: usize,
     pub pages: Vec<usize>,
     pub scale: Scale,
 }
@@ -66,6 +75,7 @@ pub struct Request {
 // ---------------------------------------------------------------------------
 // Drucker (Windows)
 
+#[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -111,9 +121,20 @@ pub fn printers() -> (Vec<String>, Option<usize>) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod cups;
+#[cfg(target_os = "linux")]
+pub use cups::{default_settings, paper, paper_sizes, printers, properties, request};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn printers() -> (Vec<String>, Option<usize>) {
     (Vec::new(), None)
+}
+
+/// Wählbare Papiergrössen (nur Linux; Windows wählt das Papier im Treiberdialog).
+#[cfg(not(target_os = "linux"))]
+pub fn paper_sizes(_: &str) -> Vec<(String, Option<Vec2>)> {
+    Vec::new()
 }
 
 /// DEVMODE-Puffer (Druckereinstellungen) eines Druckers holen bzw. – mit `prompt` – den
@@ -167,12 +188,12 @@ pub fn properties(name: &str, current: Option<&[u8]>) -> Option<Vec<u8>> {
     devmode(name, current, true)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn default_settings(_: &str) -> Option<Vec<u8>> {
     None
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn properties(_: &str, _: Option<&[u8]>) -> Option<Vec<u8>> {
     None
 }
@@ -230,7 +251,7 @@ pub fn paper(name: &str, dm: Option<&[u8]>) -> Option<Paper> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn paper(_: &str, _: Option<&[u8]>) -> Option<Paper> {
     None
 }
@@ -246,7 +267,7 @@ pub fn request(name: &str, dm: Option<&[u8]>, pages: &[usize], copies: usize, sc
     Some(Request { hdc: hdc.0 as usize, pages: all, scale })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn request(_: &str, _: Option<&[u8]>, _: &[usize], _: usize, _: Scale) -> Option<Request> {
     None
 }
@@ -355,7 +376,10 @@ fn run(bytes: &[u8], password: Option<&str>, req: &Request, title: &str, done: &
     result
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+use cups::run;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn run(_: &[u8], _: Option<&str>, _: &Request, _: &str, _: &AtomicUsize) -> Result<String, String> {
     Err(crate::i18n::t("Drucken wird nur unter Windows unterstützt.", "Printing is only supported on Windows.").into())
 }

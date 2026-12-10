@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=SpeedyPDF
+GenericName=PDF Editor
+GenericName[de]=PDF-Editor
+Comment=View, highlight, annotate, sort and merge PDFs
+Comment[de]=PDFs ansehen, markieren, beschriften, sortieren und zusammenfügen
+Exec=speedypdf %F
+Icon=ch.sabineundmarc.speedypdf
+Terminal=false
+StartupNotify=true
+StartupWMClass=ch.sabineundmarc.speedypdf
+Categories=Office;Viewer;Graphics;
+Keywords=PDF;annotate;highlight;merge;form;
+Keywords[de]=PDF;markieren;beschriften;zusammenfügen;Formular;
+MimeType=application/pdf;image/png;image/jpeg;image/tiff;image/bmp;image/gif;image/webp;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;application/rtf;application/vnd.oasis.opendocument.text;

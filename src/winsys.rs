@@ -1,4 +1,4 @@
-//! Windows-Integration: Standardprogramm, Shell (auf anderen Systemen leere Platzhalter).
+//! Windows- und Linux-Integration: Standardprogramm, Shell (auf macOS leere Platzhalter).
 
 pub const PROG_ID: &str = "SpeedyPDF.Document";
 pub const APP_REG_NAME: &str = "SpeedyPDF";
@@ -98,13 +98,59 @@ mod imp {
 #[cfg(windows)]
 pub use imp::{bring_to_front, is_default, open_default_settings};
 
-#[cfg(not(windows))]
+/// macOS: kein Hinweis „Als Standard festlegen“ (im Finder unter „Informationen“ → „Öffnen mit“).
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn open_default_settings() {}
-/// Andere Systeme: kein Hinweis „Als Standard festlegen“ (macOS: im Finder unter „Informationen“ → „Öffnen mit“).
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn is_default() -> bool {
     true
 }
+
+/// Linux: Name der .desktop-Datei (muss zur App-ID des Fensters passen).
+#[cfg(target_os = "linux")]
+pub const DESKTOP_ID: &str = "ch.sabineundmarc.speedypdf.desktop";
+
+/// Linux: Ist SpeedyPDF Standardprogramm für PDFs (`xdg-mime`)?
+#[cfg(target_os = "linux")]
+pub fn is_default() -> bool {
+    std::process::Command::new("xdg-mime")
+        .args(["query", "default", "application/pdf"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == DESKTOP_ID)
+        .unwrap_or(false)
+}
+
+/// Linux: SpeedyPDF als Standard für PDFs eintragen. Läuft es als AppImage, wird zuerst ein
+/// Menüeintrag (.desktop-Datei und Symbol) im Benutzerprofil angelegt, der auf das AppImage zeigt.
+#[cfg(target_os = "linux")]
+pub fn open_default_settings() {
+    if let Some(appimage) = std::env::var_os("APPIMAGE") {
+        if let Err(e) = install_appimage_entry(std::path::Path::new(&appimage)) {
+            log::warn!("Menüeintrag: {e}");
+        }
+    }
+    let _ = std::process::Command::new("xdg-mime").args(["default", DESKTOP_ID, "application/pdf"]).status();
+}
+
+#[cfg(target_os = "linux")]
+fn install_appimage_entry(appimage: &std::path::Path) -> std::io::Result<()> {
+    use std::path::PathBuf;
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .ok_or_else(|| std::io::Error::other("HOME fehlt"))?;
+    let apps = data.join("applications");
+    let icons = data.join("icons/hicolor/256x256/apps");
+    std::fs::create_dir_all(&apps)?;
+    std::fs::create_dir_all(&icons)?;
+    std::fs::write(icons.join("ch.sabineundmarc.speedypdf.png"), include_bytes!("../assets/speedypdf-256.png"))?;
+    let exec = appimage.display().to_string().replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
+    let entry = include_str!("../linux/ch.sabineundmarc.speedypdf.desktop").replace("Exec=speedypdf %F", &format!("Exec=\"{exec}\" %F"));
+    std::fs::write(apps.join(DESKTOP_ID), entry)?;
+    let _ = std::process::Command::new("update-desktop-database").arg(&apps).status();
+    Ok(())
+}
+
 #[cfg(not(windows))]
 pub fn shell_open(_: &str) {}
 #[cfg(not(windows))]

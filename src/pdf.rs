@@ -36,6 +36,8 @@ pub fn init() -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     dirs.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/pdfium-mac")));
+    #[cfg(target_os = "linux")]
+    dirs.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/pdfium-linux")));
     dirs.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/pdfium")));
     dirs.push(PathBuf::from("."));
     let mut last = String::from("PDFium nicht gefunden");
@@ -362,9 +364,9 @@ impl Out {
     }
 }
 
-/// Schrift für eingefügten Text. Windows/macOS: Arial; Android: Liberation Sans
+/// Schrift für eingefügten Text. Windows/macOS: Arial; Android/Linux: Liberation Sans
 /// (metrisch identisch zu Arial, SIL OFL, im Programm mitgeliefert).
-#[cfg(target_os = "android")]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn font_bytes(bold: bool) -> Option<&'static [u8]> {
     Some(if bold {
         include_bytes!("../assets/fonts/LiberationSans-Bold.ttf")
@@ -385,7 +387,7 @@ pub fn font_bytes(bold: bool) -> Option<&'static [u8]> {
     Some(cell.get_or_init(|| std::fs::read(PathBuf::from("/System/Library/Fonts/Supplemental").join(file)).unwrap_or_else(|_| fallback.to_vec())))
 }
 
-#[cfg(not(any(target_os = "android", target_os = "macos")))]
+#[cfg(windows)]
 pub fn font_bytes(bold: bool) -> Option<&'static [u8]> {
     static REG: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     static BOLD: OnceLock<Option<Vec<u8>>> = OnceLock::new();

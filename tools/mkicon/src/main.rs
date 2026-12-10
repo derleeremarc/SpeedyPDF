@@ -112,6 +112,13 @@ fn main() {
         pm.draw_pixmap(70, 132, icon.as_ref(), &resvg::tiny_skia::PixmapPaint::default(), resvg::tiny_skia::Transform::identity(), None);
         pm.save_png(store.join(format!("feature-graphic-{lang}.png"))).unwrap();
     }
+    // Linux: PNG-Symbole für hicolor (Menüeintrag, Taskleiste)
+    let lin = assets.join("linux");
+    std::fs::create_dir_all(&lin).unwrap();
+    for size in [32u32, 48, 64, 128, 256, 512] {
+        render(&full, size).save_png(lin.join(format!("speedypdf-{size}.png"))).unwrap();
+    }
+
     // macOS: ICNS nach Apples Raster – Symbol 824 von 1024 px, mit Rand und weichem Schatten
     let open_end = svg.find('>').unwrap() + 1;
     let whole = &svg[open_end..svg.rfind("</svg>").unwrap()];

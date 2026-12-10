@@ -161,6 +161,8 @@ struct PrintDlg {
     /// Treibereinstellungen (DEVMODE) des gewählten Druckers
     devmode: Option<Vec<u8>>,
     paper: print::Paper,
+    /// Linux: wählbare Papiergrössen (CUPS-Option, Blattgrösse)
+    papers: Vec<(String, Option<Vec2>)>,
     mode: u8, // 0 = alle, 1 = aktuelle, 2 = Bereich
     from: usize,
     to: usize,
@@ -196,6 +198,7 @@ impl PrintDlg {
     /// Anderen Drucker wählen bzw. Einstellungen übernehmen: Papier neu abfragen.
     fn refresh_paper(&mut self) {
         let name = &self.printers[self.printer];
+        self.papers = print::paper_sizes(name);
         self.paper = print::paper(name, self.devmode.as_deref()).unwrap_or(print::Paper::A4);
     }
 }
@@ -1962,6 +1965,7 @@ impl SpeedyApp {
                 printer,
                 devmode,
                 paper: print::Paper::A4,
+                papers: Vec::new(),
                 mode: 0,
                 from: 1,
                 to: n,
@@ -2077,6 +2081,44 @@ fn setup_fonts(ctx: &egui::Context) -> bool {
             Some(egui::FontData::from_static(include_bytes!("../assets/fonts/MaterialIcons-Regular.ttf"))),
             // ⌘ ⇧ ⌫ und weitere Zeichen
             std::fs::read("/System/Library/Fonts/Apple Symbols.ttf").ok().map(egui::FontData::from_owned),
+        )
+    };
+
+    #[cfg(target_os = "linux")]
+    let (strong_font, icon_font, symbol_font) = {
+        // Oberfläche: Standardschrift des Systems (fontconfig), sonst Noto/DejaVu, sonst Liberation Sans
+        let ui_font = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}", "sans-serif:style=Regular"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .into_iter()
+            .chain(
+                [
+                    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+                    "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+                    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                ]
+                .map(String::from),
+            )
+            .filter(|p| p.ends_with(".ttf") || p.ends_with(".otf"))
+            .find_map(|p| std::fs::read(p).ok());
+        let ui_font = ui_font.unwrap_or_else(|| include_bytes!("../assets/fonts/LiberationSans-Regular.ttf").to_vec());
+        insert_first(&mut fonts, "ui", egui::FontData::from_owned(ui_font));
+        let symbols = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        ]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok());
+        (
+            Some(egui::FontData::from_static(include_bytes!("../assets/fonts/LiberationSans-Bold.ttf"))),
+            Some(egui::FontData::from_static(include_bytes!("../assets/fonts/MaterialIcons-Regular.ttf"))),
+            symbols.map(egui::FontData::from_owned),
         )
     };
 

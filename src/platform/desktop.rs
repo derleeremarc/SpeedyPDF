@@ -98,6 +98,7 @@ pub fn save_as(default_name: &str, start_dir: Option<&Path>, bytes: Vec<u8>) -> 
 }
 
 /// Fragt synchron nach ungespeicherten Änderungen: Some(true)=speichern, Some(false)=verwerfen, None=abbrechen.
+#[cfg(not(target_os = "linux"))]
 pub fn ask_save_changes() -> Option<bool> {
     let r = rfd::MessageDialog::new()
         .set_title("SpeedyPDF")
@@ -110,6 +111,51 @@ pub fn ask_save_changes() -> Option<bool> {
         rfd::MessageDialogResult::No => Some(false),
         _ => None,
     }
+}
+
+/// Linux: über zenity (GNOME u. a.) oder kdialog (KDE). Fehlt beides, wird nichts verworfen:
+/// Abbrechen mit Hinweis, zuerst zu speichern.
+#[cfg(target_os = "linux")]
+pub fn ask_save_changes() -> Option<bool> {
+    use std::process::Command;
+    let text = t("Das Dokument wurde geändert. Änderungen speichern?", "The document has changed. Save changes?");
+    let (save, discard, cancel) = (t("Speichern", "Save"), t("Nicht speichern", "Don't save"), t("Abbrechen", "Cancel"));
+    // zenity: OK = 0, Abbrechen = 1; Zusatzknopf schreibt seinen Text auf stdout
+    if let Ok(o) = Command::new("zenity")
+        .args(["--question", "--title=SpeedyPDF", "--no-wrap"])
+        .arg(format!("--text={text}"))
+        .arg(format!("--ok-label={save}"))
+        .arg(format!("--cancel-label={cancel}"))
+        .arg(format!("--extra-button={discard}"))
+        .output()
+    {
+        if String::from_utf8_lossy(&o.stdout).trim() == discard {
+            return Some(false);
+        }
+        return match o.status.code() {
+            Some(0) => Some(true),
+            _ => None,
+        };
+    }
+    // kdialog: Ja = 0, Nein = 1, Abbrechen = 2
+    if let Ok(st) = Command::new("kdialog")
+        .args(["--title", "SpeedyPDF", "--warningyesnocancel", text, "--yes-label", save, "--no-label", discard, "--cancel-label", cancel])
+        .status()
+    {
+        return match st.code() {
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => None,
+        };
+    }
+    push(Event::Message(
+        t(
+            "Das Dokument hat ungespeicherte Änderungen. Bitte zuerst speichern (Strg+S) und dann schliessen.",
+            "The document has unsaved changes. Please save first (Ctrl+S), then close.",
+        )
+        .into(),
+    ));
+    None
 }
 
 pub fn copy_text(ctx: &egui::Context, s: String) {
@@ -172,6 +218,7 @@ pub fn is_default() -> bool {
 }
 
 pub fn error_box(msg: &str) {
+    eprintln!("SpeedyPDF: {msg}");
     rfd::MessageDialog::new().set_title("SpeedyPDF").set_description(msg).set_level(rfd::MessageLevel::Error).show();
 }
 
@@ -199,8 +246,14 @@ pub mod single_instance {
     use std::time::Duration;
 
     fn info_file() -> Option<PathBuf> {
-        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
-        let dir = base.join("SpeedyPDF");
+        // Windows: %LOCALAPPDATA%\SpeedyPDF; Linux: $XDG_RUNTIME_DIR/speedypdf (nur für diesen Benutzer lesbar)
+        #[cfg(windows)]
+        let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?.join("SpeedyPDF");
+        #[cfg(not(windows))]
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?
+            .join("speedypdf");
         std::fs::create_dir_all(&dir).ok()?;
         Some(dir.join("instance.txt"))
     }

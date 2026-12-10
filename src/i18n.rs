@@ -98,8 +98,10 @@ pub fn system() -> Lang {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        match std::env::var("LANG") {
-            Ok(l) if l.starts_with("de") => Lang::De,
+        // Linux: LANGUAGE (Liste, bevorzugt) vor LC_ALL, LC_MESSAGES, LANG
+        let lang = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty() && s != "C" && s != "POSIX"));
+        match lang {
+            Some(l) if l.starts_with("de") => Lang::De,
             _ => Lang::En,
         }
     }

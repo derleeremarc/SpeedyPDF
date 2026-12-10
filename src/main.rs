@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Desktop-Programm (Windows, macOS). Die eigentliche App steckt in der Bibliothek `speedypdf`.
+//! Desktop-Programm (Windows, macOS, Linux). Die eigentliche App steckt in der Bibliothek `speedypdf`.
 
 #[cfg(not(target_os = "android"))]
 fn main() -> eframe::Result {
@@ -42,7 +42,8 @@ fn main() -> eframe::Result {
     #[allow(unused_mut)]
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("SpeedyPDF")
-        .with_app_id("SpeedyPDF")
+        // Linux: muss zum Namen der .desktop-Datei passen (Symbol und Gruppierung in der Taskleiste)
+        .with_app_id(if cfg!(target_os = "linux") { "ch.sabineundmarc.speedypdf" } else { "SpeedyPDF" })
         .with_inner_size([1320.0, 880.0])
         .with_min_inner_size([640.0, 420.0])
         .with_drag_and_drop(true);

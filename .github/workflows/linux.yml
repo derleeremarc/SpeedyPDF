@@ -1,0 +1,65 @@
+# Linux-Build (x86_64): Tests, AppImage und .deb, Startprobe mit Bildschirmfoto.
+# Starten: Actions > "Linux-Pakete" > Run workflow. Ergebnis als Artefakt des Laufs.
+# Gebaut auf Ubuntu 22.04, damit die Pakete auch auf älteren Systemen laufen (glibc 2.35).
+
+name: Linux-Pakete
+
+on:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Werkzeuge für Paket und Startprobe
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb imagemagick libgl1-mesa-dri libegl1 libxkbcommon-x11-0 fonts-dejavu-core >/dev/null
+
+      - name: PDFium holen
+        run: |
+          PDFIUM_BUILD=$(grep -m1 '^PDFIUM_BUILD=' build-linux.sh | cut -d= -f2 | cut -d' ' -f1)
+          mkdir -p vendor/pdfium-linux tmp
+          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F$PDFIUM_BUILD/pdfium-linux-x64.tgz" | tar -xz -C tmp
+          cp tmp/lib/libpdfium.so vendor/pdfium-linux/
+          cp tmp/LICENSE vendor/pdfium-linux/LICENSE.txt || true
+          rm -rf tmp
+
+      - name: Tests (PDFium, Formulare, Rendern, Papiergrössen)
+        run: cargo test --release
+
+      - name: AppImage und .deb bauen
+        run: ./build-linux.sh
+
+      - name: .deb prüfen
+        run: |
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+
+      - name: Startprobe mit Bildschirmfoto
+        continue-on-error: true
+        run: |
+          export DISPLAY=:99 LANG=de_CH.UTF-8
+          Xvfb :99 -screen 0 1280x800x24 &
+          sleep 2
+          APPIMAGE_EXTRACT_AND_RUN=1 ./dist/SpeedyPDF-*.AppImage &
+          sleep 12
+          pgrep -f usr/lib/speedypdf/speedypdf >/dev/null && echo "SpeedyPDF läuft." || { echo "SpeedyPDF läuft nicht!"; exit 1; }
+          import -window root dist/startprobe.png
+          pkill -f usr/lib/speedypdf/speedypdf || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpeedyPDF-Linux
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/startprobe.png
+          if-no-files-found: error
