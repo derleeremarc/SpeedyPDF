@@ -2440,6 +2440,8 @@ impl SpeedyApp {
     fn print_dialog(&mut self, ctx: &egui::Context) {
         let mut go = false;
         let mut cancel = false;
+        // Esc in einer offenen Auswahlliste schliesst nur die Liste, nicht den Dialog
+        let popup_open = egui::Popup::is_any_open(ctx);
         modal(ctx, Id::unique("print")).show(ctx, |ui| {
             let d = self.print_dlg.as_mut().unwrap();
             let n = d.sizes.len().max(1);
@@ -2564,7 +2566,9 @@ impl SpeedyApp {
                                 let dpi = px as f32 / size.x * 72.0;
                                 let mut img = pdf::render_page_dpi(doc, page, dpi)?;
                                 if rot {
-                                    img = image::imageops::rotate90(&img);
+                                    // gleiche Drehrichtung wie beim Druck: GDI-Druck (Windows) im Uhrzeigersinn,
+                                    // CUPS (Linux) gegen den Uhrzeigersinn
+                                    img = if cfg!(target_os = "linux") { image::imageops::rotate270(&img) } else { image::imageops::rotate90(&img) };
                                 }
                                 let ci = ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
                                 Some((key, ui.ctx().load_texture("print_preview", ci, TextureOptions::LINEAR)))
@@ -2615,7 +2619,7 @@ impl SpeedyApp {
                 if ui.add(Button::new(il_c(IC_PRINT, t("Drucken", "Print"), Color32::WHITE)).fill(RED).min_size(vec2(110.0, 30.0))).clicked() {
                     go = true;
                 }
-                if ui.button(t("Abbrechen", "Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                if ui.button(t("Abbrechen", "Cancel")).clicked() || (!popup_open && ui.input(|i| i.key_pressed(Key::Escape))) {
                     cancel = true;
                 }
                 ui.label(RichText::new(format!("{sheets} {}", t("Blatt", if sheets == 1 { "sheet" } else { "sheets" }))).color(MUTED));

@@ -62,9 +62,17 @@ fn media(name: &str) -> Option<(String, Vec<String>, Option<String>)> {
 }
 
 /// Wählbare Papiergrössen als gespeicherte Einstellung („PageSize=A4“) mit Blattgrösse.
+/// Gängige Formate zuerst (A4, Letter, A3 …), der Rest in der Reihenfolge des Druckers.
 pub fn paper_sizes(name: &str) -> Vec<(String, Option<Vec2>)> {
+    const COMMON: [&str; 9] = ["a4", "letter", "a3", "a5", "legal", "a6", "b5", "executive", "tabloid"];
     let Some((key, all, _)) = media(name) else { return Vec::new() };
-    all.into_iter().map(|v| (format!("{key}={v}"), size_of(&v))).collect()
+    let rank = |v: &str| {
+        let base = v.to_ascii_lowercase();
+        COMMON.iter().position(|c| *c == base).unwrap_or(COMMON.len())
+    };
+    let mut list: Vec<(usize, usize, String)> = all.into_iter().enumerate().map(|(i, v)| (rank(&v), i, v)).collect();
+    list.sort();
+    list.into_iter().map(|(_, _, v)| (format!("{key}={v}"), size_of(&v))).collect()
 }
 
 /// Standardpapier des Druckers.
@@ -110,6 +118,12 @@ pub fn size_of(code: &str) -> Option<Vec2> {
             if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
                 return Some(vec2(w, h));
             }
+        }
+    }
+    // PPD: „11x17“ (Zoll)
+    if let Some((w, h)) = base.split_once('x') {
+        if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
+            return Some(vec2(w * 72.0, h * 72.0));
         }
     }
     // IPP: „…_210x297mm“ bzw. „…_8.5x11in“
@@ -182,6 +196,7 @@ mod tests {
         assert_eq!(s("w288h432"), Some((288.0, 432.0)));
         assert_eq!(s("iso_a4_210x297mm"), Some((595.0, 842.0)));
         assert_eq!(s("na_letter_8.5x11in"), Some((612.0, 792.0)));
+        assert_eq!(s("11x17"), Some((792.0, 1224.0)));
         assert_eq!(s("Unbekannt"), None);
     }
 }
