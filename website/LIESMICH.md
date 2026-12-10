@@ -65,6 +65,13 @@ Docker-Logs ggf. begrenzen (z. B. in `/etc/docker/daemon.json`: `"log-opts": {"m
 2. In `index.html` und `en/index.html` Dateiname, Version, Grösse und SHA-256 anpassen
    (PowerShell: `Get-FileHash .\SpeedyPDF-Setup-x.y.z.exe`).
 
+## Neue Mac-Version
+
+1. GitHub → Actions → „macOS-DMG“ → Run workflow; die DMG liegt danach als Artefakt beim Lauf
+   (Grösse und SHA-256 stehen auch im Protokoll des Schritts „Bauen, signieren, notarisieren“).
+2. `SpeedyPDF-x.y.z.dmg` nach `public/download/` kopieren (alte löschen).
+3. In `index.html` und `en/index.html` im Abschnitt `#mac` Dateiname, Version, Grösse und SHA-256 anpassen.
+
 ## Wenn die Android-App öffentlich ist
 
 1. QR-Code für `https://play.google.com/store/apps/details?id=ch.sabineundmarc.speedypdf` als

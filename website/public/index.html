@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SpeedyPDF – schneller, schlanker PDF-Editor</title>
-<meta name="description" content="SpeedyPDF: PDFs ansehen, markieren, beschriften, sortieren und zusammenfügen – für Windows und Android. Ohne Konto, ohne Werbung, ohne Internetzugriff.">
+<meta name="description" content="SpeedyPDF: PDFs ansehen, markieren, beschriften, sortieren und zusammenfügen – für Windows, Mac und Android. Ohne Konto, ohne Werbung, ohne Internetzugriff.">
 <script>
   // Erstbesuch: englischsprachige Browser auf /en/ leiten (gewählte Sprache hat Vorrang)
   try {
@@ -23,7 +23,7 @@
 <meta property="og:site_name" content="SpeedyPDF">
 <meta property="og:locale" content="de_CH">
 <meta property="og:title" content="SpeedyPDF – schneller, schlanker PDF-Editor">
-<meta property="og:description" content="PDFs markieren, beschriften, sortieren und zusammenfügen – für Windows und Android. Ohne Konto, ohne Werbung.">
+<meta property="og:description" content="PDFs markieren, beschriften, sortieren und zusammenfügen – für Windows, Mac und Android. Ohne Konto, ohne Werbung.">
 <meta property="og:url" content="https://speedypdf.sabineundmarc.ch/">
 <meta property="og:image" content="https://speedypdf.sabineundmarc.ch/img/og-de.jpg?v=3">
 <meta property="og:image:type" content="image/jpeg">
@@ -40,6 +40,7 @@
     <a class="brand" href="/"><img src="/img/logo.svg?v=3" alt="" width="36" height="36">SpeedyPDF</a>
     <nav aria-label="Hauptnavigation">
       <a href="#windows">Windows</a>
+      <a href="#mac">Mac</a>
       <a href="#android">Android</a>
       <a href="#speedy">Speedy</a>
       <a href="https://speedycapture.sabineundmarc.ch/">SpeedyCapture</a>
@@ -63,6 +64,7 @@
       <p class="lead">Markieren, beschriften, Seiten sortieren und PDFs zusammenfügen. Ohne Konto, ohne Werbung, ohne Abo – deine Dokumente bleiben auf deinem Gerät. Benannt nach einem Kater, der <a href="#speedy">nichts davon ist</a>.</p>
       <div class="actions">
         <a class="btn btn-red" href="#windows"><span class="mi" aria-hidden="true">desktop_windows</span>Für Windows</a>
+        <a class="btn btn-ghost" href="#mac"><span class="mi" aria-hidden="true">laptop_mac</span>Für Mac</a>
         <a class="btn btn-ghost" href="#android"><span class="mi" aria-hidden="true">android</span>Für Android</a>
       </div>
       <ul class="pills">
@@ -85,7 +87,7 @@
       <div class="card"><span class="mi" aria-hidden="true">view_module</span><h3>Seiten sortieren</h3><p>Seiten per Ziehen umordnen, drehen, löschen oder leere Seiten einfügen.</p></div>
       <div class="card"><span class="mi" aria-hidden="true">layers</span><h3>PDFs zusammenfügen</h3><p>Mehrere PDFs zu einem Dokument vereinen – Reihenfolge festlegen, fertig.</p></div>
       <div class="card"><span class="mi" aria-hidden="true">image</span><h3>Als Bild exportieren</h3><p>Seiten als PNG oder JPG speichern, Text kopieren und im Dokument suchen.</p></div>
-      <div class="card"><span class="mi" aria-hidden="true">print</span><h3>Drucken &amp; teilen</h3><p>Unter Windows mit Vorschau des Blatts, auf Android über den Druckdienst – und mit anderen Apps teilen.</p></div>
+      <div class="card"><span class="mi" aria-hidden="true">print</span><h3>Drucken &amp; teilen</h3><p>Unter Windows und macOS mit Vorschau des Blatts, auf Android über den Druckdienst – und mit anderen Apps teilen.</p></div>
       <div class="card"><span class="mi" aria-hidden="true">lock</span><h3>Bleibt bei dir</h3><p>Keine Daten werden gesammelt oder gesendet. Alles geschieht direkt auf deinem Gerät.</p></div>
     </div>
   </div>
@@ -162,7 +164,40 @@
   </div>
 </section>
 
-<section id="android" class="platform" aria-labelledby="a-title">
+<section id="mac" class="platform" aria-labelledby="m-title">
+  <div class="wrap">
+    <div class="ph"><span class="mi" aria-hidden="true">laptop_mac</span><h2 id="m-title">macOS</h2><span class="badge ok">Neu</span></div>
+    <p class="sub">Die Desktop-Version für den Mac – für Apple Silicon und Intel, von Apple geprüft (notarisiert). Tastenkürzel mit ⌘, Drucken über den macOS-Druckdialog mit Vorschau, PDFs per Doppelklick aus dem Finder öffnen.</p>
+    <div class="cols">
+      <div>
+        <div class="panel">
+          <h3>App herunterladen</h3>
+          <a class="btn btn-red" href="/download/SpeedyPDF-1.7.0.dmg" download><span class="mi" aria-hidden="true">download</span>SpeedyPDF-1.7.0.dmg</a>
+          <ul class="facts">
+            <li><span>Version</span><span>1.7.0</span></li>
+            <li><span>System</span><span>macOS 11 oder neuer, Apple Silicon und Intel</span></li>
+            <li><span>Grösse</span><span>19,7 MB</span></li>
+            <li><span>Sprachen</span><span>Deutsch, Englisch</span></li>
+          </ul>
+          <details class="hash"><summary>Prüfsumme (SHA-256)</summary><p>Damit kannst du prüfen, ob der Download unverändert ist (Terminal: <code>shasum -a 256</code>).</p><code>2d2284be8079e5e2b76b97e565ac1092c5ef480c75e7261736f32b230182f2c0</code></details>
+        </div>
+        <div class="panel">
+          <h3>Installation</h3>
+          <ol class="steps">
+            <li>DMG herunterladen und öffnen.</li>
+            <li>SpeedyPDF in den Ordner «Programme» ziehen und von dort starten.</li>
+            <li>Als Standard für PDFs: Rechtsklick auf eine PDF → «Informationen» → «Öffnen mit» → SpeedyPDF → «Alle ändern».</li>
+          </ol>
+        </div>
+      </div>
+      <div class="viewer">
+        <div class="stage"><img src="/img/mac/start.webp" width="1024" height="666" loading="lazy" alt="SpeedyPDF unter macOS: Startbildschirm"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="android" class="platform alt" aria-labelledby="a-title">
   <div class="wrap">
     <div class="ph"><span class="mi" aria-hidden="true">android</span><h2 id="a-title">Android</h2><span class="badge test">Testphase</span></div>
     <p class="sub">Gleicher Funktionsumfang mit Touch-Bedienung: Wischen scrollt, zwei Finger zoomen, die Werkzeuge liegen unten in Daumennähe. «Öffnen mit SpeedyPDF» direkt aus Mail, Dateien und anderen Apps.</p>
