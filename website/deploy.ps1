@@ -1,11 +1,11 @@
 # Lädt die Website auf den Server (Windows-eigenes OpenSSH: scp/ssh).
-#   .\deploy.ps1 -Server root@80.47.224.123
-#   .\deploy.ps1 -Server root@80.47.224.123 -Key C:\Users\Marc\.ssh\server_key
+#   .\deploy.ps1 -Server <benutzer>@<server>
+#   .\deploy.ps1 -Server <benutzer>@<server> -Key <pfad-zum-ssh-schlüssel>
 #   .\deploy.ps1 -Server meinserver        (Host-Eintrag aus ~/.ssh/config)
 # Beim ersten Mal wird zusätzlich der Container gestartet; danach genügt das Hochladen,
 # nginx liefert die neuen Dateien sofort aus.
 param(
-    [Parameter(Mandatory = $true)][string]$Server,   # z. B. marc@80.47.224.123
+    [Parameter(Mandatory = $true)][string]$Server,   # z. B. benutzer@server
     [string]$Pfad = "/opt/speedypdf",
     [string]$Key                                     # optional: SSH-Schlüsseldatei, falls nicht Standard
 )

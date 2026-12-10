@@ -25,7 +25,7 @@ Stehen in `public/datenschutz/index.html` und `public/en/privacy/index.html` unt
 
 Die Website läuft in einem eigenen kleinen nginx-Container (`speedypdf-web`) ohne offenen Port.
 Der bestehende Caddy-Container leitet `speedypdf.sabineundmarc.ch` an ihn weiter und holt das HTTPS-Zertifikat.
-DNS (`-> 80.47.224.123`) ist gesetzt, Ports 80/443 bedient Caddy bereits.
+DNS (A-Eintrag auf den Server) ist gesetzt, Ports 80/443 bedient Caddy bereits.
 
 **1. Docker-Netz von Caddy herausfinden** (auf dem Server):
 
@@ -39,7 +39,7 @@ Den angezeigten Netznamen in `server/docker-compose.yml` bei `name: caddy` eintr
 **2. Hochladen und starten** (auf dem Windows-PC, im Ordner `website`):
 
 ```powershell
-.\deploy.ps1 -Server <benutzer>@80.47.224.123
+.\deploy.ps1 -Server <benutzer>@<server>
 ```
 
 Das kopiert alles nach `/opt/speedypdf` (der Benutzer braucht dort Schreibrechte und Docker-Rechte,
