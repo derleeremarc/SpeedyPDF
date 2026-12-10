@@ -67,6 +67,8 @@ pub enum Event {
     Message(String),
     /// Fenster in den Vordergrund holen (zweiter Programmstart)
     Focus,
+    /// Programm beenden wie beim Schliessen des Fensters (macOS: ⌘Q)
+    Quit,
     /// Word-Dokument umgewandelt (`name`: Name der neuen PDF, `source`: Originaldatei)
     Converted { name: String, source: String, result: Result<Vec<u8>, String> },
 }

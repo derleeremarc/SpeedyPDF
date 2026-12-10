@@ -7,7 +7,8 @@ use std::sync::{Arc, OnceLock};
 
 static PDFIUM: OnceLock<&'static Pdfium> = OnceLock::new();
 
-/// Lädt pdfium.dll (neben der EXE, sonst aus vendor/ für die Entwicklung).
+/// Lädt PDFium: pdfium.dll neben der EXE (Windows), libpdfium.dylib in
+/// SpeedyPDF.app/Contents/Frameworks (macOS), sonst aus vendor/ für die Entwicklung.
 pub fn init() -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
@@ -29,11 +30,15 @@ pub fn init() -> Result<(), String> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(d) = exe.parent() {
             dirs.push(d.to_path_buf());
+            #[cfg(target_os = "macos")]
+            dirs.push(d.join("../Frameworks"));
         }
     }
+    #[cfg(target_os = "macos")]
+    dirs.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/pdfium-mac")));
     dirs.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/pdfium")));
     dirs.push(PathBuf::from("."));
-    let mut last = String::from("pdfium.dll nicht gefunden");
+    let mut last = String::from("PDFium nicht gefunden");
     for d in dirs {
         match Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(&d)) {
             Ok(b) => {
@@ -357,7 +362,7 @@ impl Out {
     }
 }
 
-/// Schrift für eingefügten Text. Windows: Arial; Android: Liberation Sans
+/// Schrift für eingefügten Text. Windows/macOS: Arial; Android: Liberation Sans
 /// (metrisch identisch zu Arial, SIL OFL, im Programm mitgeliefert).
 #[cfg(target_os = "android")]
 pub fn font_bytes(bold: bool) -> Option<&'static [u8]> {
@@ -368,7 +373,19 @@ pub fn font_bytes(bold: bool) -> Option<&'static [u8]> {
     })
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "macos")]
+pub fn font_bytes(bold: bool) -> Option<&'static [u8]> {
+    static REG: OnceLock<Vec<u8>> = OnceLock::new();
+    static BOLD: OnceLock<Vec<u8>> = OnceLock::new();
+    let (cell, file, fallback): (_, _, &'static [u8]) = if bold {
+        (&BOLD, "Arial Bold.ttf", include_bytes!("../assets/fonts/LiberationSans-Bold.ttf"))
+    } else {
+        (&REG, "Arial.ttf", include_bytes!("../assets/fonts/LiberationSans-Regular.ttf"))
+    };
+    Some(cell.get_or_init(|| std::fs::read(PathBuf::from("/System/Library/Fonts/Supplemental").join(file)).unwrap_or_else(|_| fallback.to_vec())))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
 pub fn font_bytes(bold: bool) -> Option<&'static [u8]> {
     static REG: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     static BOLD: OnceLock<Option<Vec<u8>>> = OnceLock::new();

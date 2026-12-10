@@ -1,4 +1,4 @@
-//! Windows-Integration: Standardprogramm, Shell.
+//! Windows-Integration: Standardprogramm, Shell (auf anderen Systemen leere Platzhalter).
 
 pub const PROG_ID: &str = "SpeedyPDF.Document";
 pub const APP_REG_NAME: &str = "SpeedyPDF";
@@ -100,9 +100,10 @@ pub use imp::{bring_to_front, is_default, open_default_settings};
 
 #[cfg(not(windows))]
 pub fn open_default_settings() {}
+/// Andere Systeme: kein Hinweis „Als Standard festlegen“ (macOS: im Finder unter „Informationen“ → „Öffnen mit“).
 #[cfg(not(windows))]
 pub fn is_default() -> bool {
-    false
+    true
 }
 #[cfg(not(windows))]
 pub fn shell_open(_: &str) {}

@@ -24,16 +24,70 @@ pub fn get() -> Lang {
 }
 
 /// Wählt den Text in der aktuellen Sprache.
+/// Auf dem Mac werden Tastenkürzel umgeschrieben („Strg+S“ → „⌘S“).
 pub fn t(de: &'static str, en: &'static str) -> &'static str {
-    if get() == Lang::En {
-        en
-    } else {
-        de
+    let s = if get() == Lang::En { en } else { de };
+    #[cfg(target_os = "macos")]
+    if s.contains("Strg") || s.contains("Ctrl") || s.contains("Umschalt+") || s.contains("Shift+") {
+        return mac_cached(s);
+    }
+    s
+}
+
+/// Umgeschriebene Texte werden einmal erzeugt und behalten (begrenzte Zahl fester Texte).
+#[cfg(target_os = "macos")]
+fn mac_cached(s: &'static str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<HashMap<(usize, usize), &'static str>>> = Mutex::new(None);
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    map.entry((s.as_ptr() as usize, s.len())).or_insert_with(|| Box::leak(keys(s).into_boxed_str()))
+}
+
+/// Tastenkürzel für die Anzeige. Mac: ⌘ ⇧ ⌫; Windows auf Englisch: „Strg“ → „Ctrl“, „Entf“ → „Del“.
+pub fn keys(s: &str) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let mut s = s.to_string();
+        for (from, to) in [
+            ("Strg+Z / Y", "⌘Z / ⇧⌘Z"),
+            ("Strg+Umschalt+", "⇧⌘"),
+            ("Ctrl+Shift+", "⇧⌘"),
+            ("Strg+Y", "⇧⌘Z"),
+            ("Ctrl+Y", "⇧⌘Z"),
+            ("Strg/Umschalt+", "⌘/⇧+"),
+            ("Ctrl/Shift+", "⌘/⇧+"),
+            ("Umschalt+", "⇧"),
+            ("Shift+", "⇧"),
+            ("Strg+Mausrad", "⌘+Scrollen, Zwei Finger spreizen"),
+            ("Strg+", "⌘"),
+            ("Ctrl+", "⌘"),
+            ("Entf", "⌫"),
+        ] {
+            s = s.replace(from, to);
+        }
+        if get() == Lang::En {
+            s = s.replace("Scrollen, Zwei Finger spreizen", "scroll, pinch");
+        }
+        s
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if get() == Lang::En {
+            s.replace("Strg", "Ctrl").replace("Entf", "Del").replace("Mausrad", "wheel")
+        } else {
+            s.to_string()
+        }
     }
 }
 
-/// Sprache des Systems: Deutsch, falls die Windows-Oberfläche deutsch ist, sonst Englisch.
+/// Sprache des Systems: Deutsch, falls die Oberfläche deutsch ist, sonst Englisch.
 pub fn system() -> Lang {
+    #[cfg(target_os = "macos")]
+    {
+        return if crate::macos::prefers_german() { Lang::De } else { Lang::En };
+    }
     #[cfg(windows)]
     {
         let id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
@@ -42,7 +96,7 @@ pub fn system() -> Lang {
         }
         Lang::En
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         match std::env::var("LANG") {
             Ok(l) if l.starts_with("de") => Lang::De,

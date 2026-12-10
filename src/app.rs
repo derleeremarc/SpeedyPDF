@@ -1067,6 +1067,12 @@ impl SpeedyApp {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
                 }),
+                // Läuft über die normale Schliessen-Abfrage (ungespeicherte Änderungen)
+                PlatformEvent::Quit => CTX.with(|c| {
+                    if let Some(ctx) = c.borrow().as_ref() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }),
             }
         }
     }
@@ -1914,7 +1920,20 @@ impl SpeedyApp {
                 Err(e) => self.error = Some(e),
             }
         }
-        #[cfg(not(target_os = "android"))]
+        // macOS: Systemdialog mit Vorschau (PDFKit)
+        #[cfg(target_os = "macos")]
+        {
+            let password = doc.password.clone();
+            match self.output_bytes() {
+                Ok(b) => {
+                    if let Err(e) = crate::macos::print_pdf(&b, password.as_deref(), &self.file_stem()) {
+                        self.error = Some(e);
+                    }
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
+        #[cfg(not(any(target_os = "android", target_os = "macos")))]
         {
             let (printers, def) = print::printers();
             if printers.is_empty() {
@@ -2031,7 +2050,7 @@ fn setup_fonts(ctx: &egui::Context) -> bool {
         fonts.families.entry(FontFamily::Proportional).or_default().insert(0, key.into());
     };
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(windows)]
     let (strong_font, icon_font, symbol_font) = {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
         let fdir = PathBuf::from(windir).join("Fonts");
@@ -2044,6 +2063,20 @@ fn setup_fonts(ctx: &egui::Context) -> bool {
             // Symbole: Segoe Fluent Icons (Windows 11), sonst Segoe MDL2 Assets (Windows 10)
             std::fs::read(fdir.join("SegoeIcons.ttf")).or_else(|_| std::fs::read(fdir.join("segmdl2.ttf"))).ok().map(egui::FontData::from_owned),
             std::fs::read(fdir.join("seguisym.ttf")).ok().map(egui::FontData::from_owned),
+        )
+    };
+
+    #[cfg(target_os = "macos")]
+    let (strong_font, icon_font, symbol_font) = {
+        // Oberfläche: San Francisco (Systemschrift), sonst Helvetica; Symbole: mitgelieferte Material Icons
+        if let Ok(b) = std::fs::read("/System/Library/Fonts/SFNS.ttf").or_else(|_| std::fs::read("/System/Library/Fonts/Helvetica.ttc")) {
+            insert_first(&mut fonts, "ui", egui::FontData::from_owned(b));
+        }
+        (
+            Some(egui::FontData::from_static(include_bytes!("../assets/fonts/LiberationSans-Bold.ttf"))),
+            Some(egui::FontData::from_static(include_bytes!("../assets/fonts/MaterialIcons-Regular.ttf"))),
+            // ⌘ ⇧ ⌫ und weitere Zeichen
+            std::fs::read("/System/Library/Fonts/Apple Symbols.ttf").ok().map(egui::FontData::from_owned),
         )
     };
 

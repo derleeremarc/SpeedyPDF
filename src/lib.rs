@@ -1,16 +1,18 @@
-//! SpeedyPDF – gemeinsamer Code für Windows und Android.
-#![cfg_attr(target_os = "android", allow(dead_code, unreachable_code))]
+//! SpeedyPDF – gemeinsamer Code für Windows, macOS und Android.
+#![cfg_attr(any(target_os = "android", target_os = "macos"), allow(dead_code, unreachable_code))]
 
 pub mod app;
 pub mod export;
 pub mod forms;
 pub mod i18n;
 pub mod items;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod office;
 pub mod pdf;
 pub mod platform;
 pub mod print;
-#[cfg(windows)]
+#[cfg(not(target_os = "android"))]
 pub mod winsys;
 
 /// Einstiegspunkt der Android-App (NativeActivity lädt libspeedypdf.so).

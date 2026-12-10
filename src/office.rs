@@ -1,5 +1,6 @@
-//! Word-Dokumente → PDF über ein installiertes Programm (nur Windows):
-//! zuerst Microsoft Word (per COM-Automation), sonst LibreOffice (headless).
+//! Word-Dokumente → PDF über ein installiertes Programm:
+//! Windows: zuerst Microsoft Word (per COM-Automation), sonst LibreOffice (headless);
+//! macOS: LibreOffice (headless).
 //! SpeedyPDF selbst bleibt dadurch schlank – es bringt keinen eigenen Word-Renderer mit.
 
 use crate::i18n::t;
@@ -11,7 +12,7 @@ pub const OFFICE_EXTS: &[&str] = &["docx", "doc", "docm", "dotx", "dot", "rtf", 
 /// Kann diese Datei als Word-Dokument umgewandelt werden?
 pub fn is_office(name: &str) -> bool {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    cfg!(windows) && OFFICE_EXTS.contains(&ext.as_str())
+    cfg!(any(windows, target_os = "macos")) && OFFICE_EXTS.contains(&ext.as_str())
 }
 
 /// Umwandlung im Hintergrund starten; das Ergebnis kommt als [`Event::Converted`].
@@ -23,7 +24,7 @@ pub fn start(name: String, bytes: Vec<u8>) {
     });
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn run(name: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
     use std::path::PathBuf;
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
@@ -51,9 +52,16 @@ fn run(name: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
     }
     drop(cleanup);
     match (word, lo) {
+        #[cfg(windows)]
         (Err(Missing), Err(Missing)) => Err(t(
             "Zum Umwandeln von Word-Dokumenten wird Microsoft Word oder LibreOffice benötigt.",
             "Converting Word documents requires Microsoft Word or LibreOffice.",
+        )
+        .into()),
+        #[cfg(target_os = "macos")]
+        (Err(Missing), Err(Missing)) => Err(t(
+            "Zum Umwandeln von Word-Dokumenten wird LibreOffice benötigt (kostenlos unter libreoffice.org).",
+            "Converting Word documents requires LibreOffice (free at libreoffice.org).",
         )
         .into()),
         (Err(Failed(e)), _) | (_, Err(Failed(e))) => Err(format!(
@@ -65,15 +73,15 @@ fn run(name: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn run(_: &str, _: &[u8]) -> Result<Vec<u8>, String> {
     Err(t("Word-Dokumente können hier nicht umgewandelt werden.", "Word documents cannot be converted here.").into())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use ConvErr::*;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 enum ConvErr {
     /// Programm nicht installiert
     Missing,
@@ -81,10 +89,10 @@ enum ConvErr {
     Failed(String),
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 struct Cleanup(std::path::PathBuf);
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl Drop for Cleanup {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -129,16 +137,29 @@ fn convert_with_word(dir: &std::path::Path, input: &std::path::Path, output: &st
     }
 }
 
-#[cfg(windows)]
+/// macOS: Word lässt sich nicht ohne Rückfragen fernsteuern – nur LibreOffice.
+#[cfg(target_os = "macos")]
+fn convert_with_word(_: &std::path::Path, _: &std::path::Path, _: &std::path::Path) -> Result<(), ConvErr> {
+    Err(Missing)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn convert_with_libreoffice(dir: &std::path::Path, input: &std::path::Path) -> Result<(), ConvErr> {
-    let candidates = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+    #[cfg(windows)]
+    let candidates: Vec<std::path::PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
         .iter()
         .filter_map(|v| std::env::var_os(v))
-        .map(|p| std::path::PathBuf::from(p).join("LibreOffice").join("program").join("soffice.exe"));
+        .map(|p| std::path::PathBuf::from(p).join("LibreOffice").join("program").join("soffice.exe"))
+        .collect();
+    #[cfg(target_os = "macos")]
+    let candidates: Vec<std::path::PathBuf> = std::iter::once(std::path::PathBuf::from("/Applications"))
+        .chain(std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Applications")))
+        .map(|d| d.join("LibreOffice.app/Contents/MacOS/soffice"))
+        .collect();
     let Some(soffice) = candidates.into_iter().find(|p| p.exists()) else { return Err(Missing) };
     // eigenes Profil, damit eine bereits offene LibreOffice-Sitzung nicht stört
-    let profile = dir.join("lo-profile");
-    let profile_url = format!("file:///{}", profile.display().to_string().replace('\\', "/"));
+    let profile = dir.join("lo-profile").display().to_string().replace('\\', "/");
+    let profile_url = if profile.starts_with('/') { format!("file://{profile}") } else { format!("file:///{profile}") };
     let mut cmd = std::process::Command::new(soffice);
     cmd.arg(format!("-env:UserInstallation={profile_url}"))
         .args(["--headless", "--norestore", "--nolockcheck", "--convert-to", "pdf", "--outdir"])
@@ -152,13 +173,16 @@ fn convert_with_libreoffice(dir: &std::path::Path, input: &std::path::Path) -> R
 
 /// Startet ein Programm ohne Konsolenfenster und wartet höchstens `secs` Sekunden.
 /// Ergebnis: (Exitcode, Fehlerausgabe)
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn run_hidden(mut cmd: std::process::Command, secs: u64) -> Result<(i32, String), ConvErr> {
     use std::io::Read;
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW)
-        .stdin(std::process::Stdio::null())
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|_| Missing)?;

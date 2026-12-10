@@ -1,7 +1,7 @@
 # SpeedyPDF
 
-Schneller, schlanker PDF-Editor für Windows – geschrieben in Rust (egui + PDFium). Deutsch und Englisch
-(folgt der Windows-Sprache, umschaltbar im Katzen-Menü → Sprache).
+Schneller, schlanker PDF-Editor für Windows, macOS und Android – geschrieben in Rust (egui + PDFium).
+Deutsch und Englisch (folgt der Systemsprache, umschaltbar im Katzen-Menü → Sprache).
 
 ## Funktionen
 
@@ -62,6 +62,29 @@ Rust-Ziele `aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`.
 Aufbau: `src/platform/android.rs` (JNI) ↔ `android/app/src/main/java/ch/sabineundmarc/speedypdf/MainActivity.java`.
 Schriften für Android liegen in `assets/fonts` (Liberation Sans – metrisch identisch zu Arial –
 und Material Icons, beide frei lizenziert).
+
+## macOS
+
+Gleicher Code und gleiche Oberfläche wie unter Windows, mit diesen Unterschieden (`src/macos.rs`):
+Tastenkürzel mit ⌘ (die Hinweise in der Oberfläche zeigen ⌘/⇧), Drucken über den macOS-Druckdialog
+(PDFKit, mit Vorschau), Dateien aus dem Finder öffnen (Doppelklick, „Öffnen mit“, aufs Dock-Symbol ziehen),
+⌘Q fragt bei ungespeicherten Änderungen nach. Word-Dokumente werden mit LibreOffice umgewandelt, falls installiert.
+Symbole: Material Icons; Text in PDFs: Arial des Systems.
+
+Gebaut wird normalerweise in GitHub Actions (Actions → „macOS-DMG“ → Run workflow): Tests, Universal-App,
+Developer-ID-Signatur, Notarisierung; die DMG liegt danach als Artefakt beim Lauf. Benötigte Secrets stehen im
+Kopf von `.github/workflows/macos.yml`. Ohne Zertifikat entsteht eine unsignierte Testversion.
+
+Lokal auf einem Mac: Xcode, Rust, Zertifikat „Developer ID Application“, gespeicherte Notarisierungs-Zugangsdaten
+(Anleitung im Kopf von `build-mac.sh`).
+
+```bash
+./build-mac.sh --dev    # nur bauen: target/mac/SpeedyPDF.app (zum Testen auf diesem Mac)
+./build-mac.sh          # signiert + notarisiert: dist/SpeedyPDF-<version>.dmg
+```
+
+Das Skript lädt PDFium (gleicher Build wie unter Windows, Universal arm64 + x86_64) nach `vendor/pdfium-mac`.
+Für `cargo run` auf dem Mac muss es einmal gelaufen sein.
 
 ## Standardprogramm
 

@@ -23,14 +23,14 @@ pub const DESK: Color32 = Color32::from_rgb(59, 63, 70);
 pub const DESK_TEXT: Color32 = Color32::from_rgb(196, 200, 207);
 
 // ---------------------------------------------------------------------------
-// Symbole: Windows = Segoe Fluent Icons / MDL2, Android = Material Icons (mitgeliefert)
+// Symbole: Windows = Segoe Fluent Icons / MDL2, macOS und Android = Material Icons (mitgeliefert)
 
 macro_rules! icon {
     ($name:ident, $win:literal, $android:literal) => {
-        #[cfg(not(target_os = "android"))]
+        #[cfg(windows)]
         #[allow(dead_code)]
         pub const $name: &str = $win;
-        #[cfg(target_os = "android")]
+        #[cfg(not(windows))]
         #[allow(dead_code)]
         pub const $name: &str = $android;
     };
@@ -339,6 +339,8 @@ impl eframe::App for SpeedyApp {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "macos")]
+        crate::macos::fix_quit_menu();
         #[cfg(target_os = "android")]
         {
             let evs = platform::android::take_text_input();
@@ -1282,7 +1284,7 @@ impl SpeedyApp {
         ui.menu_button(il(IC_LANG, t("Sprache", "Language")), |ui| {
             let cur = self.s.lang;
             let mut pick = None;
-            if ui.radio(cur.is_none(), if platform::TOUCH { t("Wie Android", "Same as Android") } else { t("Wie Windows", "Same as Windows") }).clicked() {
+            if ui.radio(cur.is_none(), if platform::TOUCH { t("Wie Android", "Same as Android") } else if cfg!(target_os = "macos") { t("Wie macOS", "Same as macOS") } else { t("Wie Windows", "Same as Windows") }).clicked() {
                 pick = Some(None);
             }
             if ui.radio(cur == Some(Lang::De), "Deutsch").clicked() {
@@ -1300,7 +1302,8 @@ impl SpeedyApp {
             }
         });
         ui.separator();
-        if !platform::TOUCH {
+        // macOS: Standard-App wird im Finder festgelegt („Informationen“ → „Öffnen mit“)
+        if cfg!(windows) {
         let label = if self.is_default {
             il(IC_CHECK, t("SpeedyPDF ist Standard-PDF-Programm", "SpeedyPDF is the default PDF app"))
         } else {
@@ -1888,7 +1891,9 @@ impl SpeedyApp {
         }
         // Tastatur
         if !ctx.egui_wants_keyboard_input() && self.merge.is_none() && self.error.is_none() {
-            if ctx.input(|i| i.key_pressed(Key::Delete)) && !self.page_sel.is_empty() {
+            // Mac-Tastaturen haben nur ⌫ (Backspace)
+            let del = ctx.input(|i| i.key_pressed(Key::Delete) || (cfg!(target_os = "macos") && i.key_pressed(Key::Backspace)));
+            if del && !self.page_sel.is_empty() {
                 let sel: Vec<usize> = self.page_sel.iter().copied().collect();
                 self.page_op(PageOp::Delete(sel));
                 self.page_sel.clear();
@@ -2406,7 +2411,7 @@ impl SpeedyApp {
                 ];
                 egui::Grid::new("keys").num_columns(2).spacing(vec2(18.0, 5.0)).show(ui, |ui| {
                     for (k, de, en) in rows {
-                        let k = if i18n::get() == Lang::En { k.replace("Strg", "Ctrl").replace("Entf", "Del").replace("Mausrad", "wheel") } else { k.to_string() };
+                        let k = i18n::keys(k);
                         ui.label(RichText::new(k).color(INK).family(FontFamily::Name("strong".into())).size(12.5));
                         ui.label(RichText::new(t(de, en)).color(MUTED).size(12.5));
                         ui.end_row();
