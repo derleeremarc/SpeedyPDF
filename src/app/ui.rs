@@ -341,9 +341,9 @@ impl eframe::App for SpeedyApp {
         let ctx = ui.ctx().clone();
         #[cfg(target_os = "macos")]
         crate::macos::fix_quit_menu();
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         {
-            let evs = platform::android::take_text_input();
+            let evs = platform::take_text_input();
             if !evs.is_empty() {
                 ctx.input_mut(|i| i.events.extend(evs));
             }
@@ -424,8 +424,8 @@ impl eframe::App for SpeedyApp {
             self.global_shortcuts(&ctx);
         }
 
-        // Android: Bildschirmtastatur zeigen, solange ein Textfeld den Fokus hat
-        #[cfg(target_os = "android")]
+        // Android/iOS: Bildschirmtastatur zeigen, solange ein Textfeld den Fokus hat
+        #[cfg(mobile)]
         {
             let want = ctx.egui_wants_keyboard_input();
             // Antippen bei aktivem Textfeld holt die Tastatur zurück
@@ -446,10 +446,10 @@ impl eframe::App for SpeedyApp {
 }
 
 impl SpeedyApp {
-    #[cfg(target_os = "android")]
+    #[cfg(mobile)]
     pub(super) fn handle_close(&mut self, _ctx: &egui::Context) {}
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(mobile))]
     pub(super) fn handle_close(&mut self, ctx: &egui::Context) {
         if !ctx.input(|i| i.viewport().close_requested()) || self.allow_close {
             return;
@@ -552,10 +552,17 @@ impl SpeedyApp {
     /// Abstand für Status-/Navigationsleiste und Bildschirmtastatur (Android, randlos).
     fn safe_area(&mut self, ui: &mut Ui) {
         let ppp = ui.ctx().pixels_per_point();
-        let [_, top, _, bottom, ime] = platform::insets_px();
+        let [left, top, right, bottom, ime] = platform::insets_px();
         let top = top as f32 / ppp;
         let bottom = bottom.max(ime) as f32 / ppp;
         let fill = if self.fullscreen { DESK } else { CHROME };
+        // Querformat: Notch bzw. Kamera seitlich
+        for (id, w, left_side) in [("safe_left", left as f32 / ppp, true), ("safe_right", right as f32 / ppp, false)] {
+            if w > 0.0 {
+                let panel = if left_side { egui::Panel::left(id) } else { egui::Panel::right(id) };
+                panel.exact_size(w).resizable(false).show_separator_line(false).frame(Frame::new().fill(fill)).show(ui, |_| {});
+            }
+        }
         if top > 0.0 {
             egui::Panel::top("safe_top").exact_size(top).show_separator_line(false).frame(Frame::new().fill(fill)).show(ui, |_| {});
         }
@@ -1183,7 +1190,7 @@ impl SpeedyApp {
             ui.close();
             self.dialog_open();
         }
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         if has_doc && ui.button(il(IC_SHARE, t("Teilen …", "Share …"))).clicked() {
             ui.close();
             self.share();

@@ -18,3 +18,4 @@
 # macOS: PDFium wird von build-mac.sh heruntergeladen
 /vendor/pdfium-mac
 /vendor/pdfium-linux
+/vendor/pdfium-ios-*

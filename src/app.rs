@@ -941,18 +941,18 @@ impl SpeedyApp {
             f(self);
             return;
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(mobile))]
         if self.confirm_discard() {
             f(self);
         }
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         {
             self.discard_prompt = Some(Box::new(f));
         }
     }
 
     /// Fragt bei ungespeicherten Änderungen nach (Windows, synchron). `true` = fortfahren.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(mobile))]
     fn confirm_discard(&mut self) -> bool {
         if !self.dirty || self.doc.is_none() {
             return true;
@@ -1915,7 +1915,7 @@ impl SpeedyApp {
         if self.job.is_some() {
             return;
         }
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         {
             let _ = doc;
             match self.output_bytes() {
@@ -1936,7 +1936,7 @@ impl SpeedyApp {
                 Err(e) => self.error = Some(e),
             }
         }
-        #[cfg(not(any(target_os = "android", target_os = "macos")))]
+        #[cfg(not(any(mobile, target_os = "macos")))]
         {
             let (printers, def) = print::printers();
             if printers.is_empty() {
@@ -1999,8 +1999,8 @@ impl SpeedyApp {
         self.job = Some(Job::Print(print::start(bytes, password, req, self.file_stem())));
     }
 
-    /// Android: PDF über „Teilen“ an andere Apps geben.
-    #[cfg(target_os = "android")]
+    /// Android/iOS: PDF über „Teilen“ an andere Apps geben.
+    #[cfg(mobile)]
     fn share(&mut self) {
         match self.output_bytes() {
             Ok(b) => platform::share_pdf(&format!("{}.pdf", self.file_stem()), &b),
@@ -2119,6 +2119,28 @@ fn setup_fonts(ctx: &egui::Context) -> bool {
             Some(egui::FontData::from_static(include_bytes!("../assets/fonts/LiberationSans-Bold.ttf"))),
             Some(egui::FontData::from_static(include_bytes!("../assets/fonts/MaterialIcons-Regular.ttf"))),
             symbols.map(egui::FontData::from_owned),
+        )
+    };
+
+    #[cfg(target_os = "ios")]
+    let (strong_font, icon_font, symbol_font) = {
+        // Oberfläche: San Francisco des Systems (Pfad je nach iOS-Version), sonst Helvetica
+        let ui_font = [
+            "/System/Library/Fonts/CoreUI/SFUI.ttf",
+            "/System/Library/Fonts/Core/SFUI.ttf",
+            "/System/Library/Fonts/CoreUI/SFUIText.ttf",
+            "/System/Library/Fonts/Core/Helvetica.ttc",
+            "/System/Library/Fonts/CoreAddition/Helvetica.ttc",
+        ]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok());
+        if let Some(b) = ui_font {
+            insert_first(&mut fonts, "ui", egui::FontData::from_owned(b));
+        }
+        (
+            Some(egui::FontData::from_static(include_bytes!("../assets/fonts/LiberationSans-Bold.ttf"))),
+            Some(egui::FontData::from_static(include_bytes!("../assets/fonts/MaterialIcons-Regular.ttf"))),
+            None::<egui::FontData>,
         )
     };
 

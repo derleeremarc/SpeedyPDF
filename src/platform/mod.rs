@@ -7,15 +7,20 @@
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(mobile))]
 mod desktop;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(mobile))]
 pub use desktop::*;
 
 #[cfg(target_os = "android")]
 pub mod android;
 #[cfg(target_os = "android")]
 pub use android::*;
+
+#[cfg(target_os = "ios")]
+pub mod ios;
+#[cfg(target_os = "ios")]
+pub use ios::*;
 
 /// Wofür eine Datei ausgewählt wurde.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

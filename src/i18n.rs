@@ -88,6 +88,10 @@ pub fn system() -> Lang {
     {
         return if crate::macos::prefers_german() { Lang::De } else { Lang::En };
     }
+    #[cfg(target_os = "ios")]
+    {
+        return if crate::platform::ios::prefers_german() { Lang::De } else { Lang::En };
+    }
     #[cfg(windows)]
     {
         let id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
@@ -96,7 +100,7 @@ pub fn system() -> Lang {
         }
         Lang::En
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     {
         // Linux: LANGUAGE (Liste, bevorzugt) vor LC_ALL, LC_MESSAGES, LANG
         let lang = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty() && s != "C" && s != "POSIX"));

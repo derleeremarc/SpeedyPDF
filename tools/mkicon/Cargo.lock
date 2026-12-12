@@ -275,6 +275,7 @@ name = "mkicon"
 version = "0.1.0"
 dependencies = [
  "ico",
+ "png",
  "resvg",
 ]
 

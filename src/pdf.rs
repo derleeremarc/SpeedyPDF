@@ -20,6 +20,19 @@ pub fn init() -> Result<(), String> {
         let _ = PDFIUM.set(p);
         return Ok(());
     }
+    // iOS: PDFium liegt als Framework im App-Bundle (SpeedyPDF.app/Frameworks/pdfium.framework/pdfium)
+    #[cfg(target_os = "ios")]
+    {
+        if PDFIUM.get().is_some() {
+            return Ok(());
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let lib = exe.parent().unwrap_or(std::path::Path::new(".")).join("Frameworks/pdfium.framework/pdfium");
+        let b = Pdfium::bind_to_library(&lib).map_err(|e| format!("{}: {e:?}", lib.display()))?;
+        let p: &'static Pdfium = Box::leak(Box::new(Pdfium::new(b)));
+        let _ = PDFIUM.set(p);
+        return Ok(());
+    }
     #[allow(unreachable_code)]
     static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = INIT.lock().unwrap_or_else(|e| e.into_inner());

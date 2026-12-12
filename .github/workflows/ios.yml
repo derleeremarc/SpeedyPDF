@@ -1,0 +1,134 @@
+# iOS/iPadOS-Build auf einem Mac von GitHub.
+# Starten: Actions > "iOS" > Run workflow
+#
+# Immer: App für den Simulator bauen, auf iPhone und iPad starten und Bildschirmfotos
+# machen (Artefakt „SpeedyPDF-iOS-Simulator“).
+# Mit „testflight“ zusätzlich: Geräte-App signieren und zu App Store Connect hochladen.
+# Dafür nötige Secrets (zusätzlich zu ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8):
+#   IOS_DIST_P12        Zertifikat „Apple Distribution“ mit privatem Schlüssel, .p12 als Base64
+#   IOS_DIST_PASSWORD   Passwort der .p12
+#   IOS_PROFILE         Provisioning-Profil (App Store) für ch.sabineundmarc.speedypdf, Base64
+
+name: iOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      testflight:
+        description: "Signieren und zu TestFlight hochladen"
+        type: boolean
+        default: false
+      runner:
+        description: "Mac-Rechner von GitHub"
+        type: choice
+        options: [macos-latest, macos-15]
+        default: macos-latest
+
+jobs:
+  ios:
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Simulator-App bauen
+        run: ./build-ios.sh sim
+
+      - name: Startprobe im Simulator (iPhone und iPad)
+        continue-on-error: true
+        run: |
+          mkdir -p dist
+          cupsfilter README.md > "$RUNNER_TEMP/probe.pdf" 2>/dev/null || true
+          ls -la "$RUNNER_TEMP/probe.pdf"
+          for kind in iPhone iPad; do
+            UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)['devices']
+          ids = [x['udid'] for rt in sorted(d, reverse=True) if 'iOS' in rt for x in d[rt] if x['name'].startswith('$kind') and 'mini' not in x['name']]
+          print(ids[0] if ids else '')")
+            [ -n "$UDID" ] || { echo "Kein $kind-Simulator"; continue; }
+            echo "$kind: $UDID"
+            xcrun simctl boot "$UDID" || true
+            xcrun simctl bootstatus "$UDID" -b
+            xcrun simctl install "$UDID" target/ios-sim/SpeedyPDF.app
+            xcrun simctl launch --stderr="$PWD/dist/$kind-stderr.txt" --stdout="$PWD/dist/$kind-stdout.txt" "$UDID" ch.sabineundmarc.speedypdf
+            sleep 15
+            xcrun simctl io "$UDID" screenshot "dist/$kind-start.png"
+            xcrun simctl terminate "$UDID" ch.sabineundmarc.speedypdf || true
+            if [ -s "$RUNNER_TEMP/probe.pdf" ]; then
+              xcrun simctl launch --stderr="$PWD/dist/$kind-pdf-stderr.txt" "$UDID" ch.sabineundmarc.speedypdf "$RUNNER_TEMP/probe.pdf"
+              sleep 12
+              xcrun simctl io "$UDID" screenshot "dist/$kind-pdf.png"
+              xcrun simctl terminate "$UDID" ch.sabineundmarc.speedypdf || true
+            fi
+            xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "SpeedyPDF"' > "dist/$kind-log.txt" 2>/dev/null || true
+            xcrun simctl shutdown "$UDID" || true
+          done
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpeedyPDF-iOS-Simulator
+          path: dist/
+          if-no-files-found: warn
+
+      - name: Zertifikat und Profil laden
+        id: cert
+        if: inputs.testflight
+        env:
+          P12: ${{ secrets.IOS_DIST_P12 }}
+          P12_PASSWORD: ${{ secrets.IOS_DIST_PASSWORD }}
+          PROFILE: ${{ secrets.IOS_PROFILE }}
+          P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          if [ -z "$P12" ] || [ -z "$PROFILE" ]; then
+            echo "::error::Secrets IOS_DIST_P12 / IOS_PROFILE fehlen."
+            exit 1
+          fi
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          KC_PW=$(openssl rand -hex 16)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security create-keychain -p "$KC_PW" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KC_PW" "$KC"
+          security import "$RUNNER_TEMP/dist.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/dist.p12"
+          echo "$PROFILE" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$P8" > "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+
+      - name: Geräte-App bauen und signieren
+        if: inputs.testflight
+        env:
+          IOS_PROFILE: ${{ runner.temp }}/profile.mobileprovision
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: ./build-ios.sh device
+
+      - name: Zu App Store Connect hochladen (TestFlight)
+        if: inputs.testflight
+        env:
+          API_PRIVATE_KEYS_DIR: ${{ runner.temp }}/keys
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: xcrun altool --upload-app -t ios -f dist/SpeedyPDF-*.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.testflight
+        with:
+          name: SpeedyPDF-iOS-IPA
+          path: dist/*.ipa
+
+      - name: Aufräumen
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/keys" "$RUNNER_TEMP/profile.mobileprovision"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true

@@ -150,5 +150,19 @@ fn main() {
     std::fs::write(assets.join("speedypdf.icns"), file).unwrap();
     render(&mac, 1024).save_png(assets.join("speedypdf-mac-1024.png")).unwrap();
 
+    // iOS: randloses Quadrat (iOS rundet die Ecken selbst), ohne Alphakanal – sonst lehnt der App Store ab
+    let ios = tree(&svg.replacen(bg, r##"<rect width="512" height="512" fill="#c62828"/>"##, 1));
+    let pm = render(&ios, 1024);
+    let rgb: Vec<u8> = pm.pixels().iter().flat_map(|p| {
+        let c = p.demultiply();
+        [c.red(), c.green(), c.blue()]
+    }).collect();
+    let dir = root.join("ios/Assets.xcassets/AppIcon.appiconset");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut enc = png::Encoder::new(std::fs::File::create(dir.join("icon-1024.png")).unwrap(), 1024, 1024);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().unwrap().write_image_data(&rgb).unwrap();
+
     println!("Icons geschrieben.");
 }

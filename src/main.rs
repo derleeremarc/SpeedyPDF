@@ -2,7 +2,7 @@
 
 //! Desktop-Programm (Windows, macOS, Linux). Die eigentliche App steckt in der Bibliothek `speedypdf`.
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn main() -> eframe::Result {
     use speedypdf::{app, i18n, pdf, platform};
     use std::path::PathBuf;
@@ -63,3 +63,9 @@ fn main() -> eframe::Result {
 
 #[cfg(target_os = "android")]
 fn main() {}
+
+/// iOS: UIKit übernimmt den Hauptthread (kehrt nie zurück).
+#[cfg(target_os = "ios")]
+fn main() {
+    speedypdf::ios_main();
+}

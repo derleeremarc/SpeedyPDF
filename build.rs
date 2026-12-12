@@ -1,4 +1,9 @@
 fn main() {
+    // `mobile`: Android und iOS (Touch, keine Fenster, asynchrone Dateiauswahl)
+    println!("cargo:rustc-check-cfg=cfg(mobile)");
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("android") | Ok("ios")) {
+        println!("cargo:rustc-cfg=mobile");
+    }
     println!("cargo:rerun-if-changed=assets/speedypdf.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
