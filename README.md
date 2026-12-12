@@ -1,6 +1,6 @@
 # SpeedyPDF
 
-Schneller, schlanker PDF-Editor für Windows, macOS, Linux und Android – geschrieben in Rust (egui + PDFium).
+Schneller, schlanker PDF-Editor für Windows, macOS, Linux, Android, iPhone und iPad – geschrieben in Rust (egui + PDFium).
 Deutsch und Englisch (folgt der Systemsprache, umschaltbar im Katzen-Menü → Sprache).
 
 ## Funktionen
@@ -85,6 +85,25 @@ Lokal auf einem Mac: Xcode, Rust, Zertifikat „Developer ID Application“, ges
 
 Das Skript lädt PDFium (gleicher Build wie unter Windows, Universal arm64 + x86_64) nach `vendor/pdfium-mac`.
 Für `cargo run` auf dem Mac muss es einmal gelaufen sein.
+
+## iPhone und iPad (iOS)
+
+Gleicher Code und gleiche Touch-Oberfläche wie unter Android (`cfg(mobile)`), angebunden über UIKit
+(`src/platform/ios.rs`): Dateiauswahl mit Zurückschreiben an den Originalort, „Sichern in Dateien“, Teilen,
+Drucken über AirPrint, Zwischenablage, Bildschirmtastatur, PDFs aus der Dateien-App und „Öffnen in …“ öffnen.
+Exportierte Bilder landen im App-Ordner (Dateien › SpeedyPDF › Bilder). Darstellung mit Metal (wgpu statt OpenGL).
+Mindestens iOS 17 (wie das PDFium-Framework).
+
+Gebaut wird in GitHub Actions (Actions → „iOS“ → Run workflow): Simulator-App mit Startprobe auf iPhone und iPad
+(Bildschirmfotos und Protokoll als Artefakt). Mit „testflight“ wird zusätzlich die Geräte-App signiert und zu
+App Store Connect hochgeladen; die nötigen Secrets stehen im Kopf von `.github/workflows/ios.yml`.
+
+```bash
+./build-ios.sh sim       # target/ios-sim/SpeedyPDF.app für den Simulator
+./build-ios.sh device    # dist/SpeedyPDF-<version>.ipa (Zertifikat „Apple Distribution“ + Profil nötig)
+```
+
+Prüfen ohne Mac: `cargo check --target aarch64-apple-ios` funktioniert auch unter Windows.
 
 ## Linux
 
