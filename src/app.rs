@@ -2125,7 +2125,7 @@ fn setup_fonts(ctx: &egui::Context) -> bool {
     #[cfg(target_os = "ios")]
     let (strong_font, icon_font, symbol_font) = {
         // Oberfläche: San Francisco des Systems (Pfad je nach iOS-Version), sonst Helvetica
-        let ui_font = [
+        let ui_font = platform::ios::system_font_path().and_then(|p| std::fs::read(p).ok()).or_else(|| [
             "/System/Library/Fonts/CoreUI/SFUI.ttf",
             "/System/Library/Fonts/Core/SFUI.ttf",
             "/System/Library/Fonts/CoreUI/SFUIText.ttf",
@@ -2133,7 +2133,7 @@ fn setup_fonts(ctx: &egui::Context) -> bool {
             "/System/Library/Fonts/CoreAddition/Helvetica.ttc",
         ]
         .iter()
-        .find_map(|p| std::fs::read(p).ok());
+        .find_map(|p| std::fs::read(p).ok()));
         if let Some(b) = ui_font {
             insert_first(&mut fonts, "ui", egui::FontData::from_owned(b));
         }

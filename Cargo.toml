@@ -80,6 +80,7 @@ objc2-foundation = "0.3"
 objc2-core-foundation = "0.3"
 objc2-ui-kit = { version = "0.3", features = ["block2", "objc2-uniform-type-identifiers", "objc2-core-foundation"] }
 objc2-uniform-type-identifiers = "0.3"
+objc2-core-text = "0.3"
 
 [build-dependencies]
 winresource = "0.1"

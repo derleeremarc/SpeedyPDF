@@ -127,6 +127,17 @@ pub fn init_log() {
     log::info!("SpeedyPDF {} startet", env!("CARGO_PKG_VERSION"));
 }
 
+/// Datei der Systemschrift (San Francisco) – der Pfad wechselt je nach iOS-Version.
+pub fn system_font_path() -> Option<PathBuf> {
+    use objc2_core_foundation::CFURL;
+    use objc2_core_text::{kCTFontURLAttribute, CTFont, CTFontUIFontType};
+    let font = unsafe { CTFont::new_ui_font_for_language(CTFontUIFontType::System, 17.0, None) }?;
+    let url = unsafe { font.attribute(kCTFontURLAttribute) }?.downcast::<CFURL>().ok()?;
+    let p = url.to_file_path();
+    log::info!("Systemschrift: {p:?}");
+    p
+}
+
 /// Bevorzugte Sprache des Systems ist Deutsch?
 pub fn prefers_german() -> bool {
     NSLocale::preferredLanguages().firstObject().is_some_and(|l| l.to_string().starts_with("de"))
@@ -390,11 +401,26 @@ static KEYBOARD_PT: AtomicI32 = AtomicI32::new(0);
 /// (links, oben, rechts, unten, Tastatur) in physischen Pixeln.
 pub fn insets_px() -> [i32; 5] {
     let Some(mtm) = MainThreadMarker::new() else { return [0; 5] };
-    let Some(win) = key_window(mtm) else { return [0; 5] };
+    let Some(win) = key_window(mtm) else {
+        log_once("kein Fenster für die sicheren Ränder");
+        return [0; 5];
+    };
     let s = win.contentScaleFactor();
     let i = win.safeAreaInsets();
     let px = |v: f64| (v * s).round() as i32;
-    [px(i.left), px(i.top), px(i.right), px(i.bottom), px(KEYBOARD_PT.load(Ordering::Relaxed) as f64)]
+    let r = [px(i.left), px(i.top), px(i.right), px(i.bottom), px(KEYBOARD_PT.load(Ordering::Relaxed) as f64)];
+    log_once(&format!("Ränder (px): {r:?}, Massstab {s}"));
+    r
+}
+
+/// Protokolliert eine Meldung nur, wenn sie sich geändert hat.
+fn log_once(msg: &str) {
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    let mut l = LAST.lock().unwrap();
+    if *l != msg {
+        log::info!("{msg}");
+        *l = msg.to_string();
+    }
 }
 
 fn repaint() {
