@@ -116,6 +116,12 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
         run: ./build-ios.sh device
 
+      - uses: actions/upload-artifact@v4
+        if: inputs.testflight
+        with:
+          name: SpeedyPDF-iOS-IPA
+          path: dist/*.ipa
+
       - name: Zu App Store Connect hochladen (TestFlight)
         if: inputs.testflight
         env:
@@ -123,12 +129,6 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: xcrun altool --upload-app -t ios -f dist/SpeedyPDF-*.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
-
-      - uses: actions/upload-artifact@v4
-        if: inputs.testflight
-        with:
-          name: SpeedyPDF-iOS-IPA
-          path: dist/*.ipa
 
       - name: Aufräumen
         if: always()
