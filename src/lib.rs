@@ -41,11 +41,12 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
 /// Einstiegspunkt der iOS-App (aus `main` des iOS-Programms aufgerufen).
 #[cfg(target_os = "ios")]
 pub fn ios_main() {
-    std::panic::set_hook(Box::new(|info| eprintln!("PANIC: {info}")));
+    platform::ios::init_log();
+    std::panic::set_hook(Box::new(|info| log::error!("PANIC: {info}")));
     platform::ios::install();
     i18n::set(i18n::system());
     if let Err(e) = pdf::init() {
-        eprintln!("PDFium: {e}");
+        log::error!("PDFium: {e}");
     }
     // Startargumente (nur im Simulator, für automatische Tests): PDFs öffnen
     for a in std::env::args().skip(1).filter(|a| a.to_lowercase().ends_with(".pdf")) {
@@ -56,6 +57,6 @@ pub fn ios_main() {
         ..Default::default()
     };
     if let Err(e) = eframe::run_native("SpeedyPDF", options, Box::new(|cc| Ok(Box::new(app::SpeedyApp::new(cc, None))))) {
-        eprintln!("eframe: {e}");
+        log::error!("eframe: {e}");
     }
 }

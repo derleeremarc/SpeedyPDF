@@ -96,6 +96,37 @@ pub fn support_dir() -> Option<PathBuf> {
     Some(d)
 }
 
+/// Protokoll nach stderr und in Library/Application Support/SpeedyPDF/speedypdf.log
+/// (die Datei wird bei jedem Start neu begonnen; hilft bei Fehlern auf Testgeräten).
+pub fn init_log() {
+    struct FileLog(Mutex<Option<std::fs::File>>);
+    impl log::Log for FileLog {
+        fn enabled(&self, m: &log::Metadata) -> bool {
+            let t = m.target();
+            let noisy = t.starts_with("wgpu") || t.starts_with("naga") || t.starts_with("winit") || t.starts_with("egui");
+            m.level() <= if noisy { log::Level::Warn } else { log::Level::Info }
+        }
+        fn log(&self, r: &log::Record) {
+            if !self.enabled(r.metadata()) {
+                return;
+            }
+            let line = format!("{} {}: {}\n", r.level(), r.target(), r.args());
+            eprint!("{line}");
+            if let Some(f) = self.0.lock().unwrap().as_mut() {
+                use std::io::Write;
+                let _ = f.write_all(line.as_bytes());
+                let _ = f.flush();
+            }
+        }
+        fn flush(&self) {}
+    }
+    let file = support_dir().and_then(|d| std::fs::File::create(d.join("speedypdf.log")).ok());
+    if log::set_boxed_logger(Box::new(FileLog(Mutex::new(file)))).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
+    log::info!("SpeedyPDF {} startet", env!("CARGO_PKG_VERSION"));
+}
+
 /// Bevorzugte Sprache des Systems ist Deutsch?
 pub fn prefers_german() -> bool {
     NSLocale::preferredLanguages().firstObject().is_some_and(|l| l.to_string().starts_with("de"))
