@@ -405,7 +405,8 @@ pub fn insets_px() -> [i32; 5] {
         log_once("kein Fenster für die sicheren Ränder");
         return [0; 5];
     };
-    let s = win.contentScaleFactor();
+    // Massstab des Bildschirms (das Fenster selbst meldet 1, die Zeichenfläche von winit 2 bzw. 3)
+    let s = unsafe { objc2_ui_kit::UITraitEnvironment::traitCollection(&*win).displayScale() }.max(1.0);
     let i = win.safeAreaInsets();
     let px = |v: f64| (v * s).round() as i32;
     let r = [px(i.left), px(i.top), px(i.right), px(i.bottom), px(KEYBOARD_PT.load(Ordering::Relaxed) as f64)];
